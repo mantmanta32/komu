@@ -1,0 +1,1175 @@
+import type {
+  AggTrade,
+  Candle,
+  ConnectionStatus,
+  EngineSnapshot,
+  FeedSource,
+  HeatmapSnapshot,
+  IndicatorSnapshot,
+  MarketData,
+  OrderBook,
+  OrderBookMicrostructure,
+  OrderFlowStats,
+  PerformanceStats,
+  SignalStatus,
+  StrategyKey,
+  StrategyProposal,
+  Timeframe,
+  ToastNotification,
+  TradingSettings,
+  TradingSignal,
+} from '../types/trading';
+import { audioEngine } from './audioEngine';
+import {
+  buildCombinedStreamUrl,
+  fetchFuturesDerivatives,
+  fetchInitialMarketData,
+} from './binanceService';
+import { formatPercent, formatPrice, snapTimestampToCandle } from './formatters';
+import {
+  calculateZScore,
+  computeAllIndicators,
+  computeOrderBookMicrostructure,
+  computePerformanceStats,
+} from './mathEngine';
+import {
+  type BaseStrategy,
+  ConfluenceEngine,
+  createAllStrategies,
+  type StrategyContext,
+} from './strategies';
+import { ALL_STRATEGY_KEYS, STRATEGY_METADATA } from './strategyMeta';
+
+const STORAGE_SETTINGS = 'utc_settings';
+const STORAGE_SIGNALS = 'utc_signals';
+const MAX_SIGNALS = 200;
+const MAX_HEATMAP_SNAPSHOTS = 140;
+
+function createDefaultSettings(): TradingSettings {
+  const activeStrategies = {} as Record<StrategyKey, boolean>;
+  for (const meta of STRATEGY_METADATA) {
+    activeStrategies[meta.key] = meta.defaultActive;
+  }
+  return {
+    confluenceThreshold: 5,
+    params: {
+      rsiPeriod: 14,
+      atrPeriod: 14,
+      wallBtc: 20,
+      rrRatio: 1.5,
+      maxActivePerDirection: 1,
+      minSignalDistanceAtr: 0.8,
+    },
+    cooldowns: {
+      signalMs: 15_000,
+      sameDirectionMs: 30_000,
+      proposalTimeoutMs: 4_000,
+      strategyProposalMs: 10_000,
+    },
+    trendRegimeFilter: true,
+    soundEnabled: true,
+    activeStrategies,
+  };
+}
+
+function emptyIndicators(): IndicatorSnapshot {
+  return {
+    rsi: [],
+    rsiLast: null,
+    atr: [],
+    atrLast: null,
+    ema9: [],
+    ema20: [],
+    ema21: [],
+    ema50: [],
+    ema200: [],
+    sma20: null,
+    sma50: null,
+    volSma20: null,
+    volZScore: null,
+    macd: { line: [], signal: [], histogram: [] },
+    bollinger: { upper: [], middle: [], lower: [], widthPct: null },
+    keltner: { upper: [], middle: [], lower: [] },
+    squeezeActive: false,
+    squeezeFired: null,
+    adx: {
+      adx: [],
+      plusDI: [],
+      minusDI: [],
+      adxLast: null,
+      plusDILast: null,
+      minusDILast: null,
+    },
+    superTrend: [],
+    superTrendLast: null,
+    vwap: null,
+    vwapSeries: [],
+    vwapStd: null,
+    vwapZScore: null,
+    volumeProfile: null,
+  };
+}
+
+function emptyOrderFlow(): OrderFlowStats {
+  return {
+    cvdSession: 0,
+    delta5s: 0,
+    delta30s: 0,
+    buyRatio5s: 0.5,
+    sellRatio5s: 0.5,
+    tradeIntensity: 0,
+    avgTradeSizeUsd: 0,
+    largePrintCount5s: 0,
+    velocityPct2s: 0,
+    velocityZScore: 0,
+  };
+}
+
+export class TradingEngine {
+  private isRunning = false;
+  private feedSource: FeedSource = 'FUTURES';
+  private connectionStatus: ConnectionStatus = 'offline';
+  private connectionMessage = 'BAĞLANTI YOK';
+  private currentSymbol = 'BTCUSDT';
+  private currentTimeframe: Timeframe = '15m';
+
+  private marketData: MarketData = {
+    symbol: 'BTCUSDT',
+    price: 0,
+    prevPrice: 0,
+    change24h: 0,
+    volume24h: 0,
+    btcPrice: 0,
+  };
+  private orderBook: OrderBook = { bids: [], asks: [], lastUpdateId: null, timestamp: 0 };
+  private prevOrderBook: OrderBook | null = null;
+  private spreadHistoryBps: number[] = [];
+  private microstructure: OrderBookMicrostructure | null = null;
+  private smoothedOfi = 0;
+  private smoothedImb = 0;
+  private heatmapHistory: HeatmapSnapshot[] = [];
+  private lastHeatmapSampleTs = 0;
+
+  private candles: Candle[] = [];
+  private indicators: IndicatorSnapshot = emptyIndicators();
+  private tradesWindow: AggTrade[] = [];
+  private velocityWindow: { ts: number; price: number }[] = [];
+  private velocityHistory: number[] = [];
+  private cvdSession = 0;
+  private orderFlow: OrderFlowStats = emptyOrderFlow();
+
+  private signals: TradingSignal[] = [];
+  private stats: PerformanceStats;
+  private settings: TradingSettings;
+  private strategies: Record<StrategyKey, BaseStrategy>;
+  private confluenceEngine = new ConfluenceEngine();
+
+  private ws: WebSocket | null = null;
+  private wsConnectedOnce = false;
+  private reconnectAttempts = 0;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private uiEmitTimer: ReturnType<typeof setInterval> | null = null;
+  private analysisTimer: ReturnType<typeof setInterval> | null = null;
+  private derivativesTimer: ReturnType<typeof setInterval> | null = null;
+
+  private combatModeActive = false;
+  private lastUpdateTs = 0;
+  private lastTradeTs = 0;
+  private lastFlash: { type: 'buy' | 'sell' | 'tp' | 'sl' | 'war'; ts: number } | null = null;
+  private dirty = true;
+
+  // Subscriber callbacks
+  private onSnapshot: (snapshot: EngineSnapshot) => void;
+  private onToast: (toast: ToastNotification) => void;
+  private onCandlesReplace: ((candles: Candle[], indicators: IndicatorSnapshot) => void) | null = null;
+  private onCandleUpdate: ((candle: Candle, indicators: IndicatorSnapshot) => void) | null = null;
+  private onDepthUpdate: ((book: OrderBook, ms: OrderBookMicrostructure | null, history: HeatmapSnapshot[]) => void) | null = null;
+  private onTickUpdate: ((price: number, prevPrice: number, isBuyerMaker: boolean) => void) | null = null;
+
+  constructor(
+    onSnapshot: (snapshot: EngineSnapshot) => void,
+    onToast: (toast: ToastNotification) => void
+  ) {
+    this.onSnapshot = onSnapshot;
+    this.onToast = onToast;
+    this.settings = this.loadSettings();
+    audioEngine.setEnabled(this.settings.soundEnabled);
+    this.signals = this.loadSignals();
+    this.stats = computePerformanceStats(this.signals);
+    this.strategies = createAllStrategies();
+  }
+
+  public bindChartCallbacks(
+    onReplace: (candles: Candle[], indicators: IndicatorSnapshot) => void,
+    onUpdate: (candle: Candle, indicators: IndicatorSnapshot) => void
+  ): void {
+    this.onCandlesReplace = onReplace;
+    this.onCandleUpdate = onUpdate;
+    if (this.candles.length > 0) {
+      onReplace(this.candles, this.indicators);
+    }
+  }
+
+  public bindHeatmapCallback(
+    onDepth: (book: OrderBook, ms: OrderBookMicrostructure | null, history: HeatmapSnapshot[]) => void
+  ): void {
+    this.onDepthUpdate = onDepth;
+    if (this.orderBook.bids.length > 0 || this.heatmapHistory.length > 0) {
+      onDepth(this.orderBook, this.microstructure, this.heatmapHistory);
+    }
+  }
+
+  public bindTickCallback(
+    onTick: (price: number, prevPrice: number, isBuyerMaker: boolean) => void
+  ): void {
+    this.onTickUpdate = onTick;
+  }
+
+  public getCandles(): Candle[] {
+    return this.candles;
+  }
+
+  public getIndicators(): IndicatorSnapshot {
+    return this.indicators;
+  }
+
+  public getSnapshot(): EngineSnapshot {
+    return {
+      isRunning: this.isRunning,
+      feedSource: this.feedSource,
+      connectionStatus: this.connectionStatus,
+      connectionMessage: this.connectionMessage,
+      currentSymbol: this.currentSymbol,
+      currentTimeframe: this.currentTimeframe,
+      marketData: { ...this.marketData },
+      orderBook: this.orderBook,
+      microstructure: this.microstructure,
+      indicators: this.indicators,
+      orderFlow: { ...this.orderFlow },
+      confluence: this.confluenceEngine.getState(this.settings),
+      signals: [...this.signals],
+      stats: this.stats,
+      settings: this.settings,
+      combatModeActive: this.combatModeActive,
+      candleCount: this.candles.length,
+      lastUpdateTs: this.lastUpdateTs,
+      lastFlash: this.lastFlash,
+    };
+  }
+
+  private emitNow(): void {
+    this.dirty = false;
+    this.onSnapshot(this.getSnapshot());
+  }
+
+  private notify(message: string, type: ToastNotification['type'] = 'info', detail?: string): void {
+    this.onToast({
+      id: `toast_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      message,
+      detail,
+      type,
+      timestamp: Date.now(),
+    });
+  }
+
+  public async start(): Promise<void> {
+    if (this.isRunning) return;
+    audioEngine.unlock();
+    this.isRunning = true;
+    this.connectionStatus = 'connecting';
+    this.connectionMessage = 'BAĞLANIYOR...';
+    this.emitNow();
+
+    this.notify('Sistem başlatıldı', 'success', `${this.currentSymbol} ${this.currentTimeframe} canlı veri çekiliyor`);
+
+    try {
+      const initial = await fetchInitialMarketData(this.currentSymbol, this.currentTimeframe, this.feedSource);
+      if (!this.isRunning) return;
+
+      if (initial.feedSource !== this.feedSource) {
+        this.feedSource = initial.feedSource;
+        this.notify(
+          `Veri kaynağı: Binance ${initial.feedSource}`,
+          'warning',
+          initial.feedSource === 'SPOT' ? 'Futures erişilemediği için Spot canlı akışına geçildi' : undefined
+        );
+      }
+
+      this.candles = initial.candles;
+      this.marketData = {
+        symbol: this.currentSymbol,
+        price: initial.tickerPrice ?? initial.candles[initial.candles.length - 1].close,
+        prevPrice: initial.candles[initial.candles.length - 1].close,
+        change24h: initial.change24h ?? 0,
+        volume24h: initial.volume24h ?? 0,
+        btcPrice: initial.btcPrice,
+        fundingRate: initial.fundingRate,
+        markPrice: initial.markPrice,
+        openInterest: initial.openInterest,
+        openInterestUsd:
+          initial.openInterest && (initial.tickerPrice ?? 0) > 0
+            ? initial.openInterest * (initial.tickerPrice ?? 0)
+            : undefined,
+      };
+
+      this.recalculateIndicators();
+      if (this.onCandlesReplace) {
+        this.onCandlesReplace(this.candles, this.indicators);
+      }
+
+      this.connectWebSocket();
+
+      if (this.uiEmitTimer) clearInterval(this.uiEmitTimer);
+      this.uiEmitTimer = setInterval(() => {
+        this.refreshOrderFlowMetrics();
+        if (this.dirty || this.confluenceEngine.getState(this.settings).proposals.length > 0) {
+          this.emitNow();
+        }
+      }, 120);
+
+      if (this.analysisTimer) clearInterval(this.analysisTimer);
+      this.analysisTimer = setInterval(() => {
+        this.runPeriodicAnalysis();
+      }, 3000);
+
+      if (this.derivativesTimer) clearInterval(this.derivativesTimer);
+      this.derivativesTimer = setInterval(() => {
+        void this.refreshDerivatives();
+      }, 15_000);
+
+      this.emitNow();
+    } catch (err) {
+      this.isRunning = false;
+      this.connectionStatus = 'offline';
+      this.connectionMessage = 'BAĞLANTI HATASI';
+      const msg = err instanceof Error ? err.message : 'Bilinmeyen hata';
+      this.notify('Canlı veri alınamadı', 'danger', msg);
+      this.emitNow();
+    }
+  }
+
+  public stop(): void {
+    if (!this.isRunning && this.connectionStatus === 'offline') return;
+    this.isRunning = false;
+    this.disconnectWebSocket();
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.uiEmitTimer) {
+      clearInterval(this.uiEmitTimer);
+      this.uiEmitTimer = null;
+    }
+    if (this.analysisTimer) {
+      clearInterval(this.analysisTimer);
+      this.analysisTimer = null;
+    }
+    if (this.derivativesTimer) {
+      clearInterval(this.derivativesTimer);
+      this.derivativesTimer = null;
+    }
+    this.connectionStatus = 'offline';
+    this.connectionMessage = 'BAĞLANTI KESİLDİ';
+    if (this.combatModeActive) {
+      this.combatModeActive = false;
+    }
+    this.notify('Sistem durduruldu', 'danger');
+    this.emitNow();
+  }
+
+  public async changeSymbol(newSymbol: string): Promise<void> {
+    const clean = newSymbol.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (!clean || clean === this.currentSymbol) return;
+    const wasRunning = this.isRunning;
+    if (wasRunning) this.stop();
+
+    this.currentSymbol = clean;
+    this.resetMarketState();
+    this.notify(`${clean} sembolüne geçildi`, 'info');
+    this.emitNow();
+
+    if (wasRunning) {
+      await this.start();
+    }
+  }
+
+  public async changeTimeframe(tf: Timeframe): Promise<void> {
+    if (tf === this.currentTimeframe) return;
+    const wasRunning = this.isRunning;
+    if (wasRunning) this.stop();
+
+    this.currentTimeframe = tf;
+    this.resetMarketState();
+    this.notify(`Zaman aralığı: ${tf}`, 'info');
+    this.emitNow();
+
+    if (wasRunning) {
+      await this.start();
+    }
+  }
+
+  private resetMarketState(): void {
+    this.candles = [];
+    this.indicators = emptyIndicators();
+    this.orderBook = { bids: [], asks: [], lastUpdateId: null, timestamp: 0 };
+    this.prevOrderBook = null;
+    this.microstructure = null;
+    this.smoothedOfi = 0;
+    this.smoothedImb = 0;
+    this.spreadHistoryBps = [];
+    this.heatmapHistory = [];
+    this.tradesWindow = [];
+    this.velocityWindow = [];
+    this.velocityHistory = [];
+    this.cvdSession = 0;
+    this.lastTradeTs = 0;
+    this.orderFlow = emptyOrderFlow();
+    this.confluenceEngine.reset();
+    for (const key of ALL_STRATEGY_KEYS) {
+      this.strategies[key].reset();
+    }
+    this.marketData = {
+      symbol: this.currentSymbol,
+      price: 0,
+      prevPrice: 0,
+      change24h: 0,
+      volume24h: 0,
+      btcPrice: this.marketData.btcPrice,
+    };
+    if (this.onCandlesReplace) this.onCandlesReplace([], this.indicators);
+    if (this.onDepthUpdate) this.onDepthUpdate(this.orderBook, null, []);
+  }
+
+  private connectWebSocket(): void {
+    this.disconnectWebSocket();
+    if (!this.isRunning) return;
+
+    this.wsConnectedOnce = false;
+    const url = buildCombinedStreamUrl(this.currentSymbol, this.currentTimeframe, this.feedSource);
+    const ws = new WebSocket(url);
+    this.ws = ws;
+
+    ws.onopen = () => {
+      this.wsConnectedOnce = true;
+      this.reconnectAttempts = 0;
+      this.connectionStatus = 'online';
+      this.connectionMessage = `BAĞLI (${this.currentSymbol} · ${this.feedSource})`;
+      this.emitNow();
+    };
+
+    ws.onmessage = (event) => {
+      try {
+        const payload = JSON.parse(event.data as string) as { stream?: string; data?: Record<string, unknown> };
+        if (payload.stream && payload.data) {
+          this.handleStreamMessage(payload.stream, payload.data);
+        }
+      } catch {
+        // Ignore malformed frame
+      }
+    };
+
+    ws.onerror = () => {
+      // Handled by onclose retry/failover
+    };
+
+    ws.onclose = () => {
+      if (!this.isRunning) return;
+
+      // Auto failover Futures WS -> Spot WS if Futures socket fails before connecting
+      if (!this.wsConnectedOnce && this.feedSource === 'FUTURES' && this.reconnectAttempts === 0) {
+        this.feedSource = 'SPOT';
+        this.reconnectAttempts = 1;
+        this.notify('WebSocket Spot akışına geçildi', 'warning', 'Futures stream yanıt vermedi');
+        this.connectWebSocket();
+        return;
+      }
+
+      this.reconnectAttempts++;
+      const delayMs = Math.min(30_000, 2500 * Math.pow(1.6, this.reconnectAttempts - 1));
+      this.connectionStatus = 'reconnecting';
+      this.connectionMessage = `YENİDEN BAĞLANIYOR (${Math.round(delayMs / 1000)}s)`;
+      this.emitNow();
+
+      this.reconnectTimer = setTimeout(() => {
+        if (this.isRunning) this.connectWebSocket();
+      }, delayMs);
+    };
+  }
+
+  private disconnectWebSocket(): void {
+    if (this.ws) {
+      this.ws.onopen = null;
+      this.ws.onmessage = null;
+      this.ws.onerror = null;
+      this.ws.onclose = null;
+      try {
+        this.ws.close(1000, 'client stop');
+      } catch {
+        // ignore
+      }
+      this.ws = null;
+    }
+  }
+
+  private async refreshDerivatives(): Promise<void> {
+    if (!this.isRunning || this.feedSource !== 'FUTURES') return;
+    const d = await fetchFuturesDerivatives(this.currentSymbol);
+    if (d.fundingRate !== undefined) this.marketData.fundingRate = d.fundingRate;
+    if (d.markPrice !== undefined) this.marketData.markPrice = d.markPrice;
+    if (d.openInterest !== undefined) {
+      this.marketData.openInterest = d.openInterest;
+      if (this.marketData.price > 0) {
+        this.marketData.openInterestUsd = d.openInterest * this.marketData.price;
+      }
+    }
+    this.dirty = true;
+  }
+
+  private handleStreamMessage(stream: string, data: Record<string, unknown>): void {
+    const parts = stream.split('@');
+    const symLower = parts[0];
+    const type = parts[1];
+    this.lastUpdateTs = Date.now();
+
+    if (type === 'ticker') {
+      const price = parseFloat(String(data.c ?? '0'));
+      if (symLower === 'btcusdt' && price > 0) {
+        this.marketData.btcPrice = price;
+      }
+      if (symLower === this.currentSymbol.toLowerCase() && price > 0) {
+        this.marketData.prevPrice = this.marketData.price || price;
+        this.marketData.price = price;
+        this.marketData.change24h = parseFloat(String(data.P ?? '0'));
+        this.marketData.volume24h = parseFloat(String(data.q ?? '0'));
+        this.marketData.high24h = parseFloat(String(data.h ?? '0'));
+        this.marketData.low24h = parseFloat(String(data.l ?? '0'));
+        if (this.marketData.openInterest) {
+          this.marketData.openInterestUsd = this.marketData.openInterest * price;
+        }
+        this.checkAutoCloseSignals(price);
+        this.dirty = true;
+      }
+      return;
+    }
+
+    if (type.startsWith('depth')) {
+      const rawBids = (data.b ?? data.bids) as [string, string][] | undefined;
+      const rawAsks = (data.a ?? data.asks) as [string, string][] | undefined;
+      if (!Array.isArray(rawBids) || !Array.isArray(rawAsks)) return;
+
+      this.prevOrderBook = this.orderBook;
+      const bids: [number, number][] = rawBids.map(([p, q]) => [parseFloat(p), parseFloat(q)]);
+      const asks: [number, number][] = rawAsks.map(([p, q]) => [parseFloat(p), parseFloat(q)]);
+
+      this.orderBook = {
+        bids,
+        asks,
+        lastUpdateId: Number(data.u ?? data.lastUpdateId ?? 0) || null,
+        timestamp: this.lastUpdateTs,
+      };
+
+      const ms = computeOrderBookMicrostructure(
+        this.orderBook,
+        this.prevOrderBook,
+        this.spreadHistoryBps,
+        this.settings.params.wallBtc,
+        this.marketData.btcPrice,
+        this.marketData.price
+      );
+      if (ms) {
+        // EMA smooth noisy 100ms depth snapshots so OFI & Imbalance don't peg at ±1.00
+        const alpha = 0.2;
+        this.smoothedOfi = this.smoothedOfi * (1 - alpha) + ms.ofiNormalized * alpha;
+        this.smoothedImb = this.smoothedImb * (1 - alpha) + ms.weightedImbalance * alpha;
+        ms.ofiNormalized = this.smoothedOfi;
+        ms.weightedImbalance = this.smoothedImb;
+      }
+      this.microstructure = ms;
+
+      if (ms) {
+        this.spreadHistoryBps.push(ms.spreadBps);
+        if (this.spreadHistoryBps.length > 180) this.spreadHistoryBps.shift();
+
+        // Sample time-series heatmap snapshot every ~400ms for smooth rolling history
+        if (this.lastUpdateTs - this.lastHeatmapSampleTs >= 400) {
+          this.lastHeatmapSampleTs = this.lastUpdateTs;
+          this.heatmapHistory.push({
+            timestamp: this.lastUpdateTs,
+            midPrice: ms.midPrice,
+            bids: bids.slice(0, 20),
+            asks: asks.slice(0, 20),
+            walls: ms.walls,
+          });
+          if (this.heatmapHistory.length > MAX_HEATMAP_SNAPSHOTS) {
+            this.heatmapHistory.shift();
+          }
+        }
+      }
+
+      if (this.onDepthUpdate) {
+        this.onDepthUpdate(this.orderBook, ms, this.heatmapHistory);
+      }
+
+      const ctx = this.buildStrategyContext();
+      for (const key of ALL_STRATEGY_KEYS) {
+        if (this.settings.activeStrategies[key]) {
+          this.strategies[key].analyzeOrderBook(ctx);
+        }
+      }
+      this.dirty = true;
+      return;
+    }
+
+    if (type.startsWith('kline')) {
+      const k = data.k as Record<string, unknown> | undefined;
+      if (!k) return;
+      const eventTime = Number(data.E ?? 0);
+      const candle: Candle = {
+        time: Number(k.t),
+        open: parseFloat(String(k.o)),
+        high: parseFloat(String(k.h)),
+        low: parseFloat(String(k.l)),
+        close: parseFloat(String(k.c)),
+        volume: parseFloat(String(k.v)),
+        quoteVolume: parseFloat(String(k.q ?? '0')),
+        trades: Number(k.n ?? 0),
+        takerBuyBaseVolume: parseFloat(String(k.V ?? '0')),
+      };
+      const isClosed = Boolean(k.x);
+
+      if (this.candles.length > 0) {
+        const last = this.candles[this.candles.length - 1];
+        if (last.time === candle.time) {
+          // Keep fresher @trade tick close/high/low if kline snapshot is older than latest trade
+          if (!isClosed && this.lastTradeTs > eventTime && eventTime > 0) {
+            candle.high = Math.max(candle.high, last.high);
+            candle.low = Math.min(candle.low, last.low);
+            candle.close = last.close;
+          }
+          this.candles[this.candles.length - 1] = candle;
+        } else if (candle.time > last.time) {
+          this.candles.push(candle);
+          if (this.candles.length > 500) this.candles.shift();
+        } else {
+          // Out-of-order older kline packet; ignore so live chart never jumps backwards
+          return;
+        }
+      } else {
+        this.candles.push(candle);
+      }
+
+      if (isClosed) {
+        this.recalculateIndicators();
+      }
+      if (this.onCandleUpdate) {
+        this.onCandleUpdate(candle, this.indicators);
+      }
+      if (isClosed || this.lastTradeTs <= eventTime) {
+        this.marketData.prevPrice = this.marketData.price || candle.close;
+        this.marketData.price = candle.close;
+        this.checkAutoCloseSignals(candle.close);
+      }
+      this.dirty = true;
+      return;
+    }
+
+    if (type === 'trade' || type === 'aggTrade') {
+      const price = parseFloat(String(data.p));
+      const qty = parseFloat(String(data.q));
+      if (!Number.isFinite(price) || price <= 0 || !Number.isFinite(qty)) return;
+      const isBuyerMaker = Boolean(data.m);
+      const ts = Number(data.T ?? data.E ?? this.lastUpdateTs);
+      const trade: AggTrade = {
+        price,
+        quantity: qty,
+        isBuyerMaker,
+        timestamp: ts,
+        notional: price * qty,
+      };
+
+      // Update live market price on every single @trade tick
+      const prevPrice = this.marketData.price || price;
+      this.marketData.prevPrice = prevPrice;
+      this.marketData.price = price;
+      this.lastTradeTs = Math.max(this.lastTradeTs, ts);
+      if (symLower === 'btcusdt') {
+        this.marketData.btcPrice = price;
+      }
+      if (this.marketData.openInterest) {
+        this.marketData.openInterestUsd = this.marketData.openInterest * price;
+      }
+
+      // Direct zero-latency DOM tick callback for ticker + header price
+      if (this.onTickUpdate) {
+        this.onTickUpdate(price, prevPrice, isBuyerMaker);
+      }
+
+      // Tick-by-tick chart candle update using @trade executions
+      const bucketTime = snapTimestampToCandle(ts, this.currentTimeframe);
+      if (this.candles.length > 0) {
+        const last = this.candles[this.candles.length - 1];
+        if (last.time === bucketTime) {
+          const liveCandle: Candle = {
+            ...last,
+            high: Math.max(last.high, price),
+            low: Math.min(last.low, price),
+            close: price,
+            volume: last.volume + qty,
+          };
+          this.candles[this.candles.length - 1] = liveCandle;
+          if (this.onCandleUpdate) {
+            this.onCandleUpdate(liveCandle, this.indicators);
+          }
+        } else if (bucketTime > last.time) {
+          const nextCandle: Candle = {
+            time: bucketTime,
+            open: price,
+            high: price,
+            low: price,
+            close: price,
+            volume: qty,
+          };
+          this.candles.push(nextCandle);
+          if (this.candles.length > 500) this.candles.shift();
+          if (this.onCandleUpdate) {
+            this.onCandleUpdate(nextCandle, this.indicators);
+          }
+        }
+      }
+
+      // Check TP/SL immediately on exact trade print
+      this.checkAutoCloseSignals(price);
+
+      this.cvdSession += isBuyerMaker ? -qty : qty;
+      this.tradesWindow.push(trade);
+      const cutoff30 = ts - 30_000;
+      while (this.tradesWindow.length > 0 && this.tradesWindow[0].timestamp < cutoff30) {
+        this.tradesWindow.shift();
+      }
+
+      this.velocityWindow.push({ ts, price });
+      const cutoff2 = ts - 2000;
+      while (this.velocityWindow.length > 0 && this.velocityWindow[0].ts < cutoff2) {
+        this.velocityWindow.shift();
+      }
+
+      const ctx = this.buildStrategyContext();
+      for (const key of ALL_STRATEGY_KEYS) {
+        if (this.settings.activeStrategies[key]) {
+          this.strategies[key].processTrade(ctx, trade);
+        }
+      }
+      this.dirty = true;
+    }
+  }
+
+  private refreshOrderFlowMetrics(): void {
+    const now = Date.now();
+    const cutoff5 = now - 5000;
+    const cutoff30 = now - 30_000;
+
+    while (this.tradesWindow.length > 0 && this.tradesWindow[0].timestamp < cutoff30) {
+      this.tradesWindow.shift();
+    }
+
+    let buyVol5 = 0;
+    let sellVol5 = 0;
+    let delta30 = 0;
+    let count5 = 0;
+    let notionalSum = 0;
+    let largePrintCount5s = 0;
+
+    for (const t of this.tradesWindow) {
+      const signed = t.isBuyerMaker ? -t.quantity : t.quantity;
+      delta30 += signed;
+      if (t.timestamp >= cutoff5) {
+        count5++;
+        if (t.isBuyerMaker) sellVol5 += t.quantity;
+        else buyVol5 += t.quantity;
+        notionalSum += t.notional;
+        if (t.notional >= 50_000) largePrintCount5s++;
+      }
+    }
+
+    const totalVol5 = buyVol5 + sellVol5;
+    const buyRatio5s = totalVol5 > 0 ? buyVol5 / totalVol5 : 0.5;
+    const sellRatio5s = totalVol5 > 0 ? sellVol5 / totalVol5 : 0.5;
+
+    let velocityPct2s = 0;
+    if (this.velocityWindow.length >= 2) {
+      const first = this.velocityWindow[0].price;
+      const last = this.velocityWindow[this.velocityWindow.length - 1].price;
+      if (first > 0) velocityPct2s = ((last - first) / first) * 100;
+    }
+    this.velocityHistory.push(velocityPct2s);
+    if (this.velocityHistory.length > 120) this.velocityHistory.shift();
+    const velocityZScore = calculateZScore(velocityPct2s, this.velocityHistory);
+
+    this.orderFlow = {
+      cvdSession: this.cvdSession,
+      delta5s: buyVol5 - sellVol5,
+      delta30s: delta30,
+      buyRatio5s,
+      sellRatio5s,
+      tradeIntensity: count5 / 5,
+      avgTradeSizeUsd: count5 > 0 ? notionalSum / count5 : 0,
+      largePrintCount5s,
+      velocityPct2s,
+      velocityZScore,
+    };
+  }
+
+  private runPeriodicAnalysis(): void {
+    if (!this.isRunning || this.candles.length < 20) return;
+    this.recalculateIndicators();
+    const ctx = this.buildStrategyContext();
+    for (const key of ALL_STRATEGY_KEYS) {
+      if (this.settings.activeStrategies[key]) {
+        this.strategies[key].periodicAnalyze(ctx);
+      }
+    }
+    this.dirty = true;
+  }
+
+  public recalculateIndicators(): void {
+    if (this.candles.length === 0) return;
+    this.indicators = computeAllIndicators(
+      this.candles,
+      this.settings.params.rsiPeriod,
+      this.settings.params.atrPeriod
+    );
+    this.dirty = true;
+  }
+
+  private buildStrategyContext(): StrategyContext {
+    return {
+      symbol: this.currentSymbol,
+      candles: this.candles,
+      indicators: this.indicators,
+      marketData: this.marketData,
+      orderBook: this.orderBook,
+      microstructure: this.microstructure,
+      orderFlow: this.orderFlow,
+      settings: this.settings,
+      propose: (strategy, direction, reason, score) => {
+        const res = this.confluenceEngine.propose(strategy, direction, reason, score, this.settings);
+        if (res.triggered && res.direction && res.proposals) {
+          this.fireSignal(res.direction, res.proposals);
+        }
+        this.dirty = true;
+      },
+    };
+  }
+
+  private fireSignal(direction: 'buy' | 'sell', proposals: StrategyProposal[]): void {
+    const price = this.marketData.price;
+    if (!price || price <= 0) return;
+    const totalScore = proposals.reduce((sum, p) => sum + p.score, 0);
+    const atr = this.indicators.atrLast;
+
+    // 1. Trend Regime Filter: require +2 confluence against strong ADX + SuperTrend trend
+    if (this.settings.trendRegimeFilter) {
+      const adx = this.indicators.adx.adxLast ?? 0;
+      const stDir = this.indicators.superTrendLast?.direction;
+      const isCounterTrend =
+        (direction === 'buy' && stDir === -1) || (direction === 'sell' && stDir === 1);
+      if (adx >= 28 && isCounterTrend && totalScore < this.settings.confluenceThreshold + 2) {
+        return;
+      }
+    }
+
+    // 2. Active same-direction signal cap & minimum ATR spacing
+    const sameDirActive = this.signals.filter(
+      (s) => s.status === 'active' && s.symbol === this.currentSymbol && s.direction === direction
+    );
+    const maxActive = Math.max(1, this.settings.params.maxActivePerDirection || 1);
+    if (sameDirActive.length >= maxActive) {
+      return;
+    }
+    const minDistAtr = this.settings.params.minSignalDistanceAtr ?? 0.8;
+    if (minDistAtr > 0 && atr && atr > 0) {
+      const tooClose = sameDirActive.some(
+        (s) => Math.abs(price - s.price) < atr * minDistAtr
+      );
+      if (tooClose) return;
+    }
+
+    const now = Date.now();
+    const candleTime = snapTimestampToCandle(now, this.currentTimeframe);
+
+    const rrRatio = this.settings.params.rrRatio || 1.5;
+
+    let slDist: number;
+    if (atr && atr > 0) {
+      // Confluence-weighted tighter stop when multiple strategies agree
+      const atrMultiplier = Math.max(0.85, 1.5 - totalScore / 22);
+      slDist = atr * atrMultiplier;
+    } else {
+      slDist = price * 0.006;
+    }
+    const tpDist = slDist * rrRatio;
+    const tp = direction === 'buy' ? price + tpDist : price - tpDist;
+    const sl = direction === 'buy' ? price - slDist : price + slDist;
+
+    const signal: TradingSignal = {
+      id: `sig_${now}_${Math.random().toString(36).slice(2, 6)}`,
+      timestamp: now,
+      candleTime,
+      symbol: this.currentSymbol,
+      timeframe: this.currentTimeframe,
+      feed: this.feedSource,
+      direction,
+      price,
+      tp,
+      sl,
+      rrRatio,
+      score: totalScore,
+      reason: proposals.map((p) => p.displayName).join(', '),
+      contributingStrategies: proposals.map((p) => p.strategy),
+      reasonsDetail: proposals.map((p) => ({
+        strategy: p.strategy,
+        displayName: p.displayName,
+        reason: p.reason,
+        score: p.score,
+      })),
+      status: 'active',
+      mfePct: 0,
+      maePct: 0,
+    };
+
+    this.signals.unshift(signal);
+    if (this.signals.length > MAX_SIGNALS) this.signals.pop();
+    this.saveSignals();
+    this.stats = computePerformanceStats(this.signals);
+
+    const isWarTrigger = totalScore >= 8;
+    this.lastFlash = { type: isWarTrigger ? 'war' : direction, ts: now };
+
+    this.notify(
+      `${direction === 'buy' ? 'ALIM' : 'SATIM'} SİNYALİ · ${signal.symbol}`,
+      direction === 'buy' ? 'success' : 'danger',
+      `Skor: ${totalScore} · Giriş: ${formatPrice(price)} · TP: ${formatPrice(tp)}`
+    );
+
+    if (isWarTrigger) {
+      this.activateCombatMode();
+    } else {
+      audioEngine.play(direction);
+    }
+    this.emitNow();
+  }
+
+  private checkAutoCloseSignals(livePrice: number): void {
+    if (!livePrice || livePrice <= 0 || this.signals.length === 0) return;
+    let changed = false;
+
+    for (const s of this.signals) {
+      if (s.status !== 'active' || s.symbol !== this.currentSymbol) continue;
+
+      const rawMovePct =
+        s.direction === 'buy'
+          ? ((livePrice - s.price) / s.price) * 100
+          : ((s.price - livePrice) / s.price) * 100;
+
+      if (rawMovePct > s.mfePct) s.mfePct = rawMovePct;
+      if (rawMovePct < s.maePct) s.maePct = rawMovePct;
+
+      if (s.direction === 'buy') {
+        if (livePrice >= s.tp) {
+          this.finalizeSignal(s, 'tp', livePrice);
+          changed = true;
+        } else if (livePrice <= s.sl) {
+          this.finalizeSignal(s, 'sl', livePrice);
+          changed = true;
+        }
+      } else {
+        if (livePrice <= s.tp) {
+          this.finalizeSignal(s, 'tp', livePrice);
+          changed = true;
+        } else if (livePrice >= s.sl) {
+          this.finalizeSignal(s, 'sl', livePrice);
+          changed = true;
+        }
+      }
+    }
+
+    if (changed) {
+      this.saveSignals();
+      this.stats = computePerformanceStats(this.signals);
+      this.emitNow();
+    }
+  }
+
+  private finalizeSignal(s: TradingSignal, status: SignalStatus, exitPrice: number): void {
+    s.status = status;
+    s.closedAt = Date.now();
+    s.closePrice = exitPrice;
+    const rawPct =
+      s.direction === 'buy'
+        ? ((exitPrice - s.price) / s.price) * 100
+        : ((s.price - exitPrice) / s.price) * 100;
+    s.realizedPct = rawPct;
+    const riskAbs = Math.abs(s.price - s.sl);
+    s.realizedR =
+      riskAbs > 0
+        ? ((s.direction === 'buy' ? exitPrice - s.price : s.price - exitPrice) / riskAbs)
+        : status === 'tp'
+          ? s.rrRatio
+          : -1;
+
+    if (status === 'tp') {
+      audioEngine.play('tp');
+      this.lastFlash = { type: 'tp', ts: Date.now() };
+      this.notify(
+        `TP VURULDU · ${s.symbol}`,
+        'success',
+        `${formatPercent(rawPct)} (${s.realizedR >= 0 ? '+' : ''}${s.realizedR.toFixed(2)}R)`
+      );
+    } else if (status === 'sl') {
+      audioEngine.play('sl');
+      this.lastFlash = { type: 'sl', ts: Date.now() };
+      this.notify(
+        `SL TETİKLENDİ · ${s.symbol}`,
+        'danger',
+        `${formatPercent(rawPct)} (${s.realizedR.toFixed(2)}R)`
+      );
+    } else {
+      this.notify(`Sinyal kapatıldı · ${s.symbol}`, 'info', `${formatPercent(rawPct)}`);
+    }
+  }
+
+  public manualMarkSignal(signalId: string, status: SignalStatus): void {
+    const sig = this.signals.find((s) => s.id === signalId);
+    if (!sig || sig.status !== 'active') return;
+    const exitPrice =
+      status === 'tp'
+        ? sig.tp
+        : status === 'sl'
+          ? sig.sl
+          : this.marketData.price > 0 && sig.symbol === this.currentSymbol
+            ? this.marketData.price
+            : sig.price;
+    this.finalizeSignal(sig, status, exitPrice);
+    this.saveSignals();
+    this.stats = computePerformanceStats(this.signals);
+    this.emitNow();
+  }
+
+  public clearAllSignals(): void {
+    this.signals = [];
+    this.saveSignals();
+    this.stats = computePerformanceStats([]);
+    this.notify('Tüm sinyal geçmişi silindi', 'info');
+    this.emitNow();
+  }
+
+  public updateSettings(next: TradingSettings, persist = true): void {
+    this.settings = {
+      ...next,
+      params: { ...next.params },
+      cooldowns: { ...next.cooldowns },
+      activeStrategies: { ...next.activeStrategies },
+    };
+    audioEngine.setEnabled(this.settings.soundEnabled);
+    if (persist) {
+      this.saveSettings();
+    }
+    this.recalculateIndicators();
+    this.emitNow();
+  }
+
+  public toggleStrategy(key: StrategyKey, enabled: boolean): void {
+    this.settings = {
+      ...this.settings,
+      activeStrategies: {
+        ...this.settings.activeStrategies,
+        [key]: enabled,
+      },
+    };
+    const meta = STRATEGY_METADATA.find((m) => m.key === key);
+    this.notify(`${meta?.displayName ?? key} ${enabled ? 'aktif' : 'pasif'}`, 'info');
+    this.emitNow();
+  }
+
+  public setSoundEnabled(enabled: boolean): void {
+    this.settings = { ...this.settings, soundEnabled: enabled };
+    audioEngine.setEnabled(enabled);
+    this.saveSettings();
+    this.emitNow();
+  }
+
+  public resetAllSettingsAndData(): void {
+    localStorage.removeItem(STORAGE_SETTINGS);
+    localStorage.removeItem(STORAGE_SIGNALS);
+    this.settings = createDefaultSettings();
+    audioEngine.setEnabled(this.settings.soundEnabled);
+    this.signals = [];
+    this.stats = computePerformanceStats([]);
+    this.confluenceEngine.reset();
+    for (const k of ALL_STRATEGY_KEYS) this.strategies[k].reset();
+    this.stop();
+    this.notify('Tüm ayarlar ve veriler sıfırlandı', 'info');
+    this.emitNow();
+  }
+
+  public activateCombatMode(): void {
+    if (!this.combatModeActive) {
+      this.combatModeActive = true;
+      audioEngine.play('combat');
+      this.notify('SAVAŞ MODU AKTİF', 'warning', 'Yüksek uyum skoru (≥8) tespit edildi!');
+      this.emitNow();
+    }
+  }
+
+  public deactivateCombatMode(): void {
+    if (this.combatModeActive) {
+      this.combatModeActive = false;
+      this.emitNow();
+    }
+  }
+
+  private saveSettings(): void {
+    try {
+      localStorage.setItem(STORAGE_SETTINGS, JSON.stringify(this.settings));
+    } catch {
+      // ignore storage quota
+    }
+  }
+
+  private loadSettings(): TradingSettings {
+    const defaults = createDefaultSettings();
+    try {
+      const raw = localStorage.getItem(STORAGE_SETTINGS);
+      if (!raw) return defaults;
+      const saved = JSON.parse(raw) as Partial<TradingSettings>;
+      return {
+        ...defaults,
+        ...saved,
+        params: { ...defaults.params, ...(saved.params ?? {}) },
+        cooldowns: { ...defaults.cooldowns, ...(saved.cooldowns ?? {}) },
+        activeStrategies: { ...defaults.activeStrategies, ...(saved.activeStrategies ?? {}) },
+      };
+    } catch {
+      return defaults;
+    }
+  }
+
+  private saveSignals(): void {
+    try {
+      localStorage.setItem(STORAGE_SIGNALS, JSON.stringify(this.signals));
+    } catch {
+      // ignore storage quota
+    }
+  }
+
+  private loadSignals(): TradingSignal[] {
+    try {
+      const raw = localStorage.getItem(STORAGE_SIGNALS);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw) as TradingSignal[];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+}

@@ -1,0 +1,725 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Play,
+  Square,
+  SlidersHorizontal,
+  Volume2,
+  VolumeX,
+  Sun,
+  Moon,
+  Flame,
+  Trash2,
+} from 'lucide-react';
+import {
+  COMMON_SYMBOLS,
+  TIMEFRAMES,
+  type ChartOverlayConfig,
+  type EngineSnapshot,
+  type ThemeMode,
+  type Timeframe,
+  type ToastNotification,
+} from './types/trading';
+import { TradingEngine } from './lib/tradingEngine';
+import { formatCompactNumber, formatPercent, formatPrice } from './lib/formatters';
+import { LiveChart, type LiveChartHandle } from './components/LiveChart';
+import { OrderBookHeatmap, type OrderBookHeatmapHandle } from './components/OrderBookHeatmap';
+import { SettingsModal } from './components/SettingsModal';
+import { SignalsDrawer } from './components/SignalsDrawer';
+import { NotificationStack } from './components/NotificationStack';
+
+const THEME_STORAGE_KEY = 'utc_theme';
+
+export default function App() {
+  const chartRef = useRef<LiveChartHandle | null>(null);
+  const heatmapRef = useRef<OrderBookHeatmapHandle | null>(null);
+  const engineRef = useRef<TradingEngine | null>(null);
+  const tickerPriceRef = useRef<HTMLSpanElement | null>(null);
+  const headerPriceRef = useRef<HTMLSpanElement | null>(null);
+  const commandPriceRef = useRef<HTMLDivElement | null>(null);
+
+  const [snapshot, setSnapshot] = useState<EngineSnapshot | null>(null);
+  const [toasts, setToasts] = useState<ToastNotification[]>([]);
+  const [baseTheme, setBaseTheme] = useState<'dark' | 'light'>(() => {
+    try {
+      return localStorage.getItem(THEME_STORAGE_KEY) === 'light' ? 'light' : 'dark';
+    } catch {
+      return 'dark';
+    }
+  });
+
+  const [headerExpanded, setHeaderExpanded] = useState(false);
+  const [showChart, setShowChart] = useState(true);
+  const [showHeatmap, setShowHeatmap] = useState(true);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [signalsOpen, setSignalsOpen] = useState(false);
+  const [focusedSignalId, setFocusedSignalId] = useState<string | null>(null);
+  const [hiddenMarkerIds, setHiddenMarkerIds] = useState<Set<string>>(() => new Set());
+  const [customSymbolInput, setCustomSymbolInput] = useState('');
+
+  const [overlays, setOverlays] = useState<ChartOverlayConfig>({
+    ema20: true,
+    ema50: true,
+    vwap: true,
+    superTrend: false,
+    volumeProfile: true,
+    activeLevels: true,
+  });
+
+  const pushToast = (toast: ToastNotification) => {
+    setToasts((prev) => [toast, ...prev].slice(0, 6));
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((item) => item.id !== toast.id));
+    }, 5200);
+  };
+
+  // Initialize TradingEngine once
+  useEffect(() => {
+    const engine = new TradingEngine(
+      (snap) => setSnapshot(snap),
+      (toast) => pushToast(toast)
+    );
+    engineRef.current = engine;
+    setSnapshot(engine.getSnapshot());
+
+    return () => {
+      engine.stop();
+      engineRef.current = null;
+    };
+  }, []);
+
+  // Bind imperative high-frequency chart & heatmap callbacks
+  useEffect(() => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    engine.bindChartCallbacks(
+      (candles, indicators) => chartRef.current?.setFullData(candles, indicators),
+      (candle, indicators) => chartRef.current?.updateRealtime(candle, indicators)
+    );
+    engine.bindHeatmapCallback((book, ms, history) => {
+      heatmapRef.current?.render(book, ms, history);
+    });
+    engine.bindTickCallback((price, prevPrice, isBuyerMaker) => {
+      const formatted = formatPrice(price);
+      const color =
+        price > prevPrice
+          ? 'var(--positive)'
+          : price < prevPrice
+            ? 'var(--negative)'
+            : isBuyerMaker
+              ? 'var(--negative)'
+              : 'var(--positive)';
+      if (tickerPriceRef.current) {
+        tickerPriceRef.current.textContent = formatted;
+        tickerPriceRef.current.style.color = color;
+      }
+      if (headerPriceRef.current) {
+        headerPriceRef.current.textContent = formatted;
+        headerPriceRef.current.style.color = color;
+      }
+      if (commandPriceRef.current) {
+        commandPriceRef.current.textContent = formatted;
+        commandPriceRef.current.style.color = color;
+      }
+    });
+  }, []);
+
+  const effectiveTheme: ThemeMode = snapshot?.combatModeActive ? 'war' : baseTheme;
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', effectiveTheme);
+  }, [effectiveTheme]);
+
+  const handleToggleTheme = () => {
+    if (snapshot?.combatModeActive) {
+      engineRef.current?.deactivateCombatMode();
+      return;
+    }
+    const next = baseTheme === 'dark' ? 'light' : 'dark';
+    setBaseTheme(next);
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, next);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleStart = () => {
+    setHeaderExpanded(true);
+    void engineRef.current?.start();
+  };
+
+  const handleStop = () => {
+    engineRef.current?.stop();
+  };
+
+  const handleClearChartMarkers = () => {
+    if (!snapshot) return;
+    setHiddenMarkerIds(new Set(snapshot.signals.map((s) => s.id)));
+    pushToast({
+      id: `clear_m_${Date.now()}`,
+      message: 'Grafik sinyal işaretçileri temizlendi',
+      detail: 'Sinyal geçmişi korundu',
+      type: 'info',
+      timestamp: Date.now(),
+    });
+  };
+
+  const handleCustomSymbolSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const raw = customSymbolInput.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (!raw) return;
+    const normalized = raw.endsWith('USDT') ? raw : `${raw}USDT`;
+    setCustomSymbolInput('');
+    void engineRef.current?.changeSymbol(normalized);
+  };
+
+  const symbolList = useMemo(() => {
+    const base = [...COMMON_SYMBOLS] as string[];
+    if (snapshot && !base.includes(snapshot.currentSymbol)) {
+      base.unshift(snapshot.currentSymbol);
+    }
+    return base;
+  }, [snapshot?.currentSymbol]);
+
+  if (!snapshot) return null;
+
+  const { marketData, indicators, microstructure, orderFlow, confluence, stats } = snapshot;
+  const tickColor =
+    marketData.price > 0 && marketData.prevPrice > 0
+      ? marketData.price > marketData.prevPrice
+        ? 'var(--positive)'
+        : marketData.price < marketData.prevPrice
+          ? 'var(--negative)'
+          : 'var(--text-main)'
+      : 'var(--text-main)';
+
+  const buyChargeRatio = Math.min(1, confluence.buyScore / Math.max(1, confluence.threshold));
+  const sellChargeRatio = Math.min(1, confluence.sellScore / Math.max(1, confluence.threshold));
+
+  const heatmapOnly = !showChart && showHeatmap;
+  const bothHidden = !showChart && !showHeatmap;
+
+  return (
+    <div className="flex flex-col h-screen w-screen overflow-hidden bg-[var(--bg)] text-[var(--text-main)]">
+      {/* 1. SUPER TOP TICKER BAR */}
+      <div className="fixed top-0 left-0 right-0 z-[1100] h-[var(--ticker-height)] flex items-center justify-center gap-4 px-3 border-b border-[var(--border)] bg-[var(--panel-bg)] text-[11px] font-mono-tabular font-semibold">
+        <span className="text-[var(--primary)] truncate max-w-[60vw]">
+          {snapshot.connectionStatus === 'online'
+            ? `${snapshot.currentSymbol} · ${snapshot.feedSource}`
+            : snapshot.connectionMessage}
+        </span>
+        <span
+          ref={tickerPriceRef}
+          className={`text-[12px] font-bold ${marketData.price > 0 ? '' : 'hidden'}`}
+          style={{ color: tickColor }}
+        >
+          {marketData.price > 0 ? formatPrice(marketData.price) : ''}
+        </span>
+        {marketData.fundingRate !== undefined && (
+          <span className="hidden md:inline text-[10px] text-[var(--text-secondary)]">
+            FR:{' '}
+            <strong
+              style={{
+                color: marketData.fundingRate >= 0 ? 'var(--positive)' : 'var(--negative)',
+              }}
+            >
+              {marketData.fundingRate >= 0 ? '+' : ''}
+              {marketData.fundingRate.toFixed(4)}%
+            </strong>
+          </span>
+        )}
+      </div>
+
+      {/* Main Content Container below fixed ticker */}
+      <div className="flex flex-col flex-1 min-h-0 pt-[var(--ticker-height)] p-1.5 gap-1.5">
+        {/* 2. HEADER & COLLAPSIBLE COMMAND BAR */}
+        <header className="shrink-0 rounded-md border border-[var(--border)] bg-[var(--panel-bg)] overflow-hidden">
+          <div
+            onClick={(e) => {
+              if ((e.target as HTMLElement).closest('.header-actions')) return;
+              setHeaderExpanded((v) => !v);
+            }}
+            title="KOMUTA panelini aç / kapat"
+            className="flex items-center justify-between gap-3 px-3 min-h-[var(--header-min-height)] cursor-pointer select-none max-md:flex-col max-md:py-2 max-md:gap-2"
+          >
+            {/* Left: Fixed live symbol price readout */}
+            <div className="flex items-baseline gap-2.5 min-w-0 overflow-hidden">
+              <span className="font-display text-[15px] font-bold tracking-wider text-[var(--primary)] whitespace-nowrap shrink-0">
+                {snapshot.currentSymbol}
+              </span>
+              <span
+                ref={headerPriceRef}
+                className="font-mono-tabular text-[17px] font-bold whitespace-nowrap"
+                style={{ color: tickColor }}
+              >
+                {marketData.price > 0 ? formatPrice(marketData.price) : '-'}
+              </span>
+              <span
+                className="font-mono-tabular text-[11px] font-bold whitespace-nowrap"
+                style={{
+                  color:
+                    marketData.change24h > 0
+                      ? 'var(--positive)'
+                      : marketData.change24h < 0
+                        ? 'var(--negative)'
+                        : 'var(--text-secondary)',
+                }}
+              >
+                {marketData.price > 0 ? formatPercent(marketData.change24h) : '-'}
+              </span>
+              <span className="hidden lg:inline text-[10px] font-mono-tabular text-[var(--text-muted)] whitespace-nowrap">
+                {snapshot.currentTimeframe} · {snapshot.candleCount} mum
+              </span>
+            </div>
+
+            {/* Right: Preserved single-line command controls */}
+            <div className="header-actions flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
+              <button
+                type="button"
+                onClick={() => setSettingsOpen(true)}
+                className="term-btn py-1 px-2.5 text-[10px]"
+              >
+                <SlidersHorizontal size={11} />
+                AYARLAR
+              </button>
+              <button
+                type="button"
+                onClick={() => setSignalsOpen(true)}
+                className={`term-btn py-1 px-2.5 text-[10px] ${
+                  stats.active > 0 ? 'term-btn-active' : ''
+                }`}
+              >
+                SİNYALLER ({stats.active > 0 ? stats.active : stats.total})
+              </button>
+              <button
+                type="button"
+                onClick={() => setHeaderExpanded((v) => !v)}
+                className={`term-btn py-1 px-2.5 text-[10px] ${
+                  headerExpanded ? 'term-btn-active' : ''
+                }`}
+              >
+                KOMUTA
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowChart((v) => !v)}
+                className={`term-btn py-1 px-2.5 text-[10px] ${
+                  showChart ? 'term-btn-active' : ''
+                }`}
+              >
+                GRAFİK
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowHeatmap((v) => !v)}
+                className={`term-btn py-1 px-2.5 text-[10px] ${
+                  showHeatmap ? 'term-btn-active' : ''
+                }`}
+              >
+                ISI HARİTASI
+              </button>
+            </div>
+          </div>
+
+          {/* War Mode Tactical Banner */}
+          {snapshot.combatModeActive && (
+            <div className="flex items-center justify-between gap-2 px-3 py-1.5 border-t border-[var(--border-strong)] bg-[var(--negative-soft)]">
+              <div className="flex items-center gap-2 anim-war-pulse text-[11px] font-bold text-[var(--primary)]">
+                <Flame size={13} />
+                <span>SAVAŞ MODU AKTİF — Yüksek uyum sinyali (≥8) tespit edildi</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => engineRef.current?.deactivateCombatMode()}
+                className="term-btn py-0.5 px-2 text-[10px]"
+              >
+                Normal Moda Dön
+              </button>
+            </div>
+          )}
+
+          {/* Collapsible Command Drawer */}
+          {headerExpanded && (
+            <div className="px-3 pb-3 pt-2 border-t border-[var(--border)] space-y-2.5">
+              {/* Row 1: Symbol, Timeframe, Connection, Theme, Sound, Start/Stop, Clear Markers */}
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={snapshot.currentSymbol}
+                  onChange={(e) => void engineRef.current?.changeSymbol(e.target.value)}
+                  className="term-input cursor-pointer"
+                  aria-label="Sembol seçimi"
+                >
+                  {symbolList.map((s) => (
+                    <option key={s} value={s}>
+                      {s.replace('USDT', '/USDT')}
+                    </option>
+                  ))}
+                </select>
+
+                <form onSubmit={handleCustomSymbolSubmit} className="flex items-center gap-1">
+                  <input
+                    type="text"
+                    value={customSymbolInput}
+                    onChange={(e) => setCustomSymbolInput(e.target.value)}
+                    placeholder="Özel coin (ör. XRP)"
+                    className="term-input w-[168px]"
+                  />
+                  <button type="submit" className="term-btn py-1 px-2 text-[10px]">
+                    Git
+                  </button>
+                </form>
+
+                <select
+                  value={snapshot.currentTimeframe}
+                  onChange={(e) => void engineRef.current?.changeTimeframe(e.target.value as Timeframe)}
+                  className="term-input cursor-pointer"
+                  aria-label="Zaman aralığı"
+                >
+                  {TIMEFRAMES.map((tf) => (
+                    <option key={tf} value={tf}>
+                      {tf}
+                    </option>
+                  ))}
+                </select>
+
+                {/* Real WebSocket connection telemetry dot */}
+                <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded border border-[var(--border)] bg-[var(--input-bg)] text-[10px] font-mono-tabular">
+                  <span
+                    className={`w-2 h-2 rounded-full ${
+                      snapshot.connectionStatus === 'online' ? 'anim-live-dot' : ''
+                    }`}
+                    style={{
+                      backgroundColor:
+                        snapshot.connectionStatus === 'online'
+                          ? 'var(--positive)'
+                          : snapshot.connectionStatus === 'connecting' ||
+                              snapshot.connectionStatus === 'reconnecting'
+                            ? 'var(--neutral)'
+                            : 'var(--negative)',
+                    }}
+                  />
+                  <span className="whitespace-nowrap">{snapshot.connectionMessage}</span>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleToggleTheme}
+                  className="term-btn py-1 px-2.5 text-[10px]"
+                  title="Tema değiştir"
+                >
+                  {effectiveTheme === 'dark' ? <Sun size={12} /> : <Moon size={12} />}
+                  {effectiveTheme === 'war' ? 'Savaştan Çık' : effectiveTheme === 'dark' ? 'Açık' : 'Koyu'}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => engineRef.current?.setSoundEnabled(!snapshot.settings.soundEnabled)}
+                  className="term-btn py-1 px-2 text-[10px]"
+                  title={snapshot.settings.soundEnabled ? 'Sesi kapat' : 'Sesi aç'}
+                >
+                  {snapshot.settings.soundEnabled ? <Volume2 size={12} /> : <VolumeX size={12} />}
+                </button>
+
+                <button
+                  type="button"
+                  disabled={snapshot.isRunning}
+                  onClick={handleStart}
+                  className="term-btn term-btn-success py-1 px-3 text-[10px]"
+                >
+                  <Play size={11} />
+                  SİSTEMİ BAŞLAT
+                </button>
+
+                <button
+                  type="button"
+                  disabled={!snapshot.isRunning}
+                  onClick={handleStop}
+                  className="term-btn term-btn-danger py-1 px-3 text-[10px]"
+                >
+                  <Square size={10} />
+                  DURDUR
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleClearChartMarkers}
+                  className="term-btn py-1 px-2.5 text-[10px]"
+                >
+                  <Trash2 size={11} />
+                  Grafik Sinyallerini Sil
+                </button>
+              </div>
+
+              {/* Row 2: Live Market & Quant Telemetry Grid */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2 pt-2 border-t border-[var(--border)] font-mono-tabular">
+                <div className="min-w-0 px-2 py-1 rounded border border-[var(--border)] bg-[var(--input-bg)]">
+                  <div className="text-[9px] text-[var(--text-muted)] tracking-wider truncate">
+                    FİYAT
+                  </div>
+                  <div
+                    ref={commandPriceRef}
+                    className="text-[12px] font-bold truncate"
+                    style={{ color: tickColor }}
+                  >
+                    {marketData.price > 0 ? formatPrice(marketData.price) : '-'}
+                  </div>
+                </div>
+                <MetricCell
+                  label="24s DEĞİŞİM"
+                  value={marketData.price > 0 ? formatPercent(marketData.change24h) : '-'}
+                  color={marketData.change24h >= 0 ? 'var(--positive)' : 'var(--negative)'}
+                />
+                <MetricCell
+                  label="24s HACİM"
+                  value={marketData.volume24h > 0 ? `$${formatCompactNumber(marketData.volume24h)}` : '-'}
+                />
+                <MetricCell
+                  label="VOLATİLİTE (ATR)"
+                  value={indicators.atrLast !== null ? formatPrice(indicators.atrLast) : '-'}
+                />
+                <MetricCell
+                  label="RSI (Wilder)"
+                  value={indicators.rsiLast !== null ? indicators.rsiLast.toFixed(1) : '-'}
+                  color={
+                    indicators.rsiLast !== null
+                      ? indicators.rsiLast >= 70
+                        ? 'var(--negative)'
+                        : indicators.rsiLast <= 30
+                          ? 'var(--positive)'
+                          : 'var(--text-main)'
+                      : undefined
+                  }
+                />
+                <MetricCell
+                  label="VWAP Z-Skor"
+                  value={
+                    indicators.vwapZScore !== null
+                      ? `${indicators.vwapZScore >= 0 ? '+' : ''}${indicators.vwapZScore.toFixed(2)}σ`
+                      : '-'
+                  }
+                  color={
+                    indicators.vwapZScore !== null
+                      ? Math.abs(indicators.vwapZScore) >= 2
+                        ? 'var(--neutral)'
+                        : 'var(--text-main)'
+                      : undefined
+                  }
+                />
+                <MetricCell
+                  label="ADX / Trend"
+                  value={
+                    indicators.adx.adxLast !== null
+                      ? `${indicators.adx.adxLast.toFixed(1)} ${
+                          indicators.superTrendLast?.direction === 1 ? '▲' : '▼'
+                        }`
+                      : '-'
+                  }
+                  color={
+                    indicators.superTrendLast?.direction === 1
+                      ? 'var(--positive)'
+                      : indicators.superTrendLast?.direction === -1
+                        ? 'var(--negative)'
+                        : undefined
+                  }
+                />
+                <MetricCell
+                  label="CVD / Delta 5s"
+                  value={`${orderFlow.delta5s >= 0 ? '+' : ''}${formatCompactNumber(orderFlow.delta5s)}`}
+                  color={orderFlow.delta5s >= 0 ? 'var(--positive)' : 'var(--negative)'}
+                />
+              </div>
+
+              {/* Row 3: Live Confluence Charge Meter */}
+              <div className="flex flex-col sm:flex-row sm:items-center gap-2 pt-2 border-t border-[var(--border)]">
+                <div className="flex-1 grid grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <div className="flex justify-between text-[10px] font-mono-tabular gap-2">
+                      <span className="text-[var(--positive)] font-bold whitespace-nowrap">
+                        ALIM UYUMU ({confluence.buyScore}/{confluence.threshold})
+                      </span>
+                      <span className="text-[var(--text-muted)] whitespace-nowrap">
+                        {confluence.buyCooldownRemainingMs > 0
+                          ? `Alım CD ${(confluence.buyCooldownRemainingMs / 1000).toFixed(1)}s`
+                          : confluence.globalCooldownRemainingMs > 0
+                            ? `Genel CD ${(confluence.globalCooldownRemainingMs / 1000).toFixed(1)}s`
+                            : ''}
+                      </span>
+                    </div>
+                    <div className="h-1.5 rounded bg-[var(--border)] overflow-hidden">
+                      <div
+                        className="h-full origin-left transition-transform duration-150 bg-[var(--positive)]"
+                        style={{ transform: `scaleX(${buyChargeRatio})` }}
+                      />
+                    </div>
+                  </div>
+                  <div className="space-y-1">
+                    <div className="flex justify-between text-[10px] font-mono-tabular gap-2">
+                      <span className="text-[var(--negative)] font-bold whitespace-nowrap">
+                        SATIM UYUMU ({confluence.sellScore}/{confluence.threshold})
+                      </span>
+                      <span className="text-[var(--text-muted)] whitespace-nowrap">
+                        {confluence.sellCooldownRemainingMs > 0
+                          ? `Satım CD ${(confluence.sellCooldownRemainingMs / 1000).toFixed(1)}s`
+                          : confluence.globalCooldownRemainingMs > 0
+                            ? `Genel CD ${(confluence.globalCooldownRemainingMs / 1000).toFixed(1)}s`
+                            : ''}
+                      </span>
+                    </div>
+                    <div className="h-1.5 rounded bg-[var(--border)] overflow-hidden">
+                      <div
+                        className="h-full origin-left transition-transform duration-150 bg-[var(--negative)]"
+                        style={{ transform: `scaleX(${sellChargeRatio})` }}
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {confluence.proposals.length > 0 && (
+                  <div className="text-[10px] font-mono-tabular text-[var(--text-secondary)] truncate max-w-[340px]">
+                    Son: {confluence.proposals[0].displayName} ({confluence.proposals[0].direction === 'buy' ? 'AL' : 'SAT'} +{confluence.proposals[0].score})
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+        </header>
+
+        {/* 3. MAIN WORKSPACE — Chart + Order Book Heatmap */}
+        <main className="flex-1 min-h-0 flex flex-col rounded-md border border-[var(--border)] bg-[var(--panel-bg)] overflow-hidden">
+          {!snapshot.isRunning && snapshot.candleCount === 0 && !bothHidden && (
+            <div className="flex items-center justify-between gap-3 px-3 py-2 border-b border-[var(--border)] bg-[var(--panel-elevated)]">
+              <div className="text-[11px] text-[var(--text-secondary)]">
+                Canlı Binance piyasasına bağlanmak için başlatın — 18 kantitatif strateji ve emir defteri ısı haritası hazır.
+              </div>
+              <button
+                type="button"
+                onClick={handleStart}
+                className="term-btn term-btn-success py-1 px-3 text-[10px]"
+              >
+                <Play size={11} />
+                SİSTEMİ BAŞLAT
+              </button>
+            </div>
+          )}
+
+          <LiveChart
+            ref={chartRef}
+            theme={effectiveTheme}
+            symbol={snapshot.currentSymbol}
+            currentPrice={marketData.price}
+            signals={snapshot.signals}
+            focusedSignalId={focusedSignalId}
+            hiddenMarkerIds={hiddenMarkerIds}
+            indicators={indicators}
+            overlays={overlays}
+            onToggleOverlay={(key) =>
+              setOverlays((prev) => ({ ...prev, [key]: !prev[key] }))
+            }
+            lastFlash={snapshot.lastFlash}
+            visible={showChart}
+          />
+
+          <OrderBookHeatmap
+            ref={heatmapRef}
+            theme={effectiveTheme}
+            microstructure={microstructure}
+            visible={showHeatmap}
+            fullHeight={heatmapOnly}
+            currentPrice={marketData.price}
+          />
+
+          {bothHidden && (
+            <div className="flex-1 flex flex-col items-center justify-center gap-3 p-6 text-center text-[var(--text-secondary)]">
+              <p className="text-[13px] font-medium">
+                GRAFİK VE ISI HARİTASI KAPALI — üst çubuktaki butonlarla tekrar açabilirsiniz.
+              </p>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowChart(true)}
+                  className="term-btn term-btn-active"
+                >
+                  GRAFİK AÇ
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowHeatmap(true)}
+                  className="term-btn term-btn-active"
+                >
+                  ISI HARİTASI AÇ
+                </button>
+              </div>
+            </div>
+          )}
+        </main>
+      </div>
+
+      {/* Modals & Drawers */}
+      <SettingsModal
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        settings={snapshot.settings}
+        signals={snapshot.signals}
+        stats={stats}
+        onSaveSettings={(next) => {
+          engineRef.current?.updateSettings(next, true);
+          pushToast({
+            id: `save_${Date.now()}`,
+            message: 'Ayarlar kaydedildi',
+            type: 'success',
+            timestamp: Date.now(),
+          });
+        }}
+        onToggleStrategyLive={(key, enabled) => engineRef.current?.toggleStrategy(key, enabled)}
+        onClearSignals={() => {
+          engineRef.current?.clearAllSignals();
+          setHiddenMarkerIds(new Set());
+        }}
+        onResetAll={() => {
+          engineRef.current?.resetAllSettingsAndData();
+          setHiddenMarkerIds(new Set());
+        }}
+        onManualMarkSignal={(id, status) => engineRef.current?.manualMarkSignal(id, status)}
+      />
+
+      <SignalsDrawer
+        open={signalsOpen}
+        onClose={() => setSignalsOpen(false)}
+        signals={snapshot.signals}
+        stats={stats}
+        currentSymbol={snapshot.currentSymbol}
+        currentPrice={marketData.price}
+        focusedSignalId={focusedSignalId}
+        onFocusSignal={(id) => setFocusedSignalId((prev) => (prev === id ? null : id))}
+        onManualMark={(id, status) => engineRef.current?.manualMarkSignal(id, status)}
+      />
+
+      <NotificationStack
+        toasts={toasts}
+        onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))}
+      />
+    </div>
+  );
+}
+
+function MetricCell({
+  label,
+  value,
+  color,
+}: {
+  label: string;
+  value: string;
+  color?: string;
+}) {
+  return (
+    <div className="min-w-0 px-2 py-1 rounded border border-[var(--border)] bg-[var(--input-bg)]">
+      <div className="text-[9px] text-[var(--text-muted)] tracking-wider truncate">{label}</div>
+      <div
+        className="text-[12px] font-bold truncate"
+        style={{ color: color ?? 'var(--text-main)' }}
+      >
+        {value}
+      </div>
+    </div>
+  );
+}

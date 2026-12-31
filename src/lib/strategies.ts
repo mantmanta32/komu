@@ -1,0 +1,799 @@
+import type {
+  AggTrade,
+  Candle,
+  ConfluenceState,
+  IndicatorSnapshot,
+  MarketData,
+  OrderBook,
+  OrderBookMicrostructure,
+  OrderFlowStats,
+  SignalDirection,
+  StrategyKey,
+  StrategyProposal,
+  TradingSettings,
+} from '../types/trading';
+import { getDecimalPlaces } from './formatters';
+import { calculateLinearSlope, calculateZScore, detectSwingPivots } from './mathEngine';
+import { STRATEGY_METADATA_MAP } from './strategyMeta';
+
+export interface StrategyContext {
+  symbol: string;
+  candles: Candle[];
+  indicators: IndicatorSnapshot;
+  marketData: MarketData;
+  orderBook: OrderBook;
+  microstructure: OrderBookMicrostructure | null;
+  orderFlow: OrderFlowStats;
+  settings: TradingSettings;
+  propose: (strategy: StrategyKey, direction: SignalDirection, reason: string, score: number) => void;
+}
+
+export abstract class BaseStrategy {
+  public readonly key: StrategyKey;
+  public readonly displayName: string;
+  private lastProposalTime: Record<string, number> = {};
+
+  constructor(key: StrategyKey) {
+    this.key = key;
+    this.displayName = STRATEGY_METADATA_MAP[key]?.displayName ?? key;
+  }
+
+  protected emit(
+    ctx: StrategyContext,
+    direction: SignalDirection,
+    reason: string,
+    score: number
+  ): void {
+    const now = Date.now();
+    const lockKey = `${ctx.symbol}-${direction}`;
+    const cooldown = ctx.settings.cooldowns.strategyProposalMs || 10_000;
+    if (now - (this.lastProposalTime[lockKey] || 0) < cooldown) return;
+    this.lastProposalTime[lockKey] = now;
+    ctx.propose(this.key, direction, reason, score);
+  }
+
+  public analyzeOrderBook(_ctx: StrategyContext): void {
+    // Optional override
+  }
+
+  public processTrade(_ctx: StrategyContext, _trade: AggTrade): void {
+    // Optional override
+  }
+
+  public periodicAnalyze(_ctx: StrategyContext): void {
+    // Optional override
+  }
+
+  public reset(): void {
+    this.lastProposalTime = {};
+  }
+}
+
+/**
+ * 1. Wall Bounce — Real BTC-notional whale walls with proximity + micro-price skew
+ */
+export class WallBounceStrategy extends BaseStrategy {
+  private readonly maxDistPct = 0.08;
+  constructor() {
+    super('wallBounce');
+  }
+  public override analyzeOrderBook(ctx: StrategyContext): void {
+    const ms = ctx.microstructure;
+    if (!ms || ms.walls.length === 0) return;
+    const dec = getDecimalPlaces(ctx.marketData.price);
+
+    for (const wall of ms.walls) {
+      if (wall.distancePct > 0 && wall.distancePct <= this.maxDistPct) {
+        const notionalK = Math.round(wall.notionalUsd / 1000);
+        if (wall.side === 'ask' && ms.microPriceSkewPct <= 0.01) {
+          this.emit(ctx, 'sell', `Satış Duvarı $${notionalK}K @ ${wall.price.toFixed(dec)}`, 3);
+          return;
+        }
+        if (wall.side === 'bid' && ms.microPriceSkewPct >= -0.01) {
+          this.emit(ctx, 'buy', `Alış Duvarı $${notionalK}K @ ${wall.price.toFixed(dec)}`, 3);
+          return;
+        }
+      }
+    }
+  }
+}
+
+/**
+ * 2. Velocity Scalping — Time-weighted tick velocity + OLS slope acceleration
+ */
+export class VelocityScalpingStrategy extends BaseStrategy {
+  private points: { time: number; price: number; qty: number }[] = [];
+  private readonly windowMs = 2500;
+  private readonly minPoints = 18;
+  private readonly velThresholdPct = 0.09;
+
+  constructor() {
+    super('velocityScalping');
+  }
+
+  public override reset(): void {
+    super.reset();
+    this.points = [];
+  }
+
+  public override processTrade(ctx: StrategyContext, trade: AggTrade): void {
+    const now = trade.timestamp || Date.now();
+    this.points.push({ time: now, price: trade.price, qty: trade.quantity });
+    const cutoff = now - this.windowMs;
+    while (this.points.length > 0 && this.points[0].time < cutoff) {
+      this.points.shift();
+    }
+    if (this.points.length < this.minPoints) return;
+
+    const first = this.points[0].price;
+    const last = this.points[this.points.length - 1].price;
+    if (first <= 0) return;
+    const changePct = ((last - first) / first) * 100;
+
+    if (Math.abs(changePct) < this.velThresholdPct) return;
+    const slope = calculateLinearSlope(this.points.map((p) => p.price));
+
+    if (changePct > this.velThresholdPct && slope > 0 && ctx.orderFlow.buyRatio5s >= 0.56) {
+      this.emit(ctx, 'buy', `Fiyat Hızı: +${changePct.toFixed(2)}% (Alıcı %${Math.round(ctx.orderFlow.buyRatio5s * 100)})`, 4);
+      this.points = [];
+    } else if (changePct < -this.velThresholdPct && slope < 0 && ctx.orderFlow.sellRatio5s >= 0.56) {
+      this.emit(ctx, 'sell', `Fiyat Hızı: ${changePct.toFixed(2)}% (Satıcı %${Math.round(ctx.orderFlow.sellRatio5s * 100)})`, 4);
+      this.points = [];
+    }
+  }
+}
+
+/**
+ * 3. RSI Divergence — Wilder RSI vs Price slope with overbought/oversold zone filter
+ */
+export class RsiDivergenceStrategy extends BaseStrategy {
+  constructor() {
+    super('rsiDivergence');
+  }
+  public override periodicAnalyze(ctx: StrategyContext): void {
+    const { candles, indicators, settings } = ctx;
+    const lookback = Math.max(8, Math.min(30, settings.params.rsiPeriod));
+    if (candles.length < lookback + 4 || indicators.rsi.length < lookback + 4) return;
+
+    const lastIdx = candles.length - 1;
+    const prevSlice = candles.slice(lastIdx - lookback, lastIdx - 1);
+    const prevRsiSlice = indicators.rsi.slice(lastIdx - lookback, lastIdx - 1);
+
+    let prevMaxHigh = -Infinity;
+    let prevMaxRsi = -Infinity;
+    let prevMinLow = Infinity;
+    let prevMinRsi = Infinity;
+
+    for (let i = 0; i < prevSlice.length; i++) {
+      const r = prevRsiSlice[i];
+      if (!Number.isFinite(r)) continue;
+      if (prevSlice[i].high > prevMaxHigh) {
+        prevMaxHigh = prevSlice[i].high;
+        prevMaxRsi = r;
+      }
+      if (prevSlice[i].low < prevMinLow) {
+        prevMinLow = prevSlice[i].low;
+        prevMinRsi = r;
+      }
+    }
+
+    const curr = candles[lastIdx];
+    const currRsi = indicators.rsi[lastIdx];
+    if (!Number.isFinite(currRsi) || !Number.isFinite(prevMaxRsi) || !Number.isFinite(prevMinRsi)) return;
+
+    if (curr.high > prevMaxHigh && currRsi < prevMaxRsi - 2.5 && prevMaxRsi >= 58) {
+      this.emit(ctx, 'sell', `RSI Ayı Uyuşmazlığı (${prevMaxRsi.toFixed(1)} → ${currRsi.toFixed(1)})`, 5);
+    } else if (curr.low < prevMinLow && currRsi > prevMinRsi + 2.5 && prevMinRsi <= 42) {
+      this.emit(ctx, 'buy', `RSI Boğa Uyuşmazlığı (${prevMinRsi.toFixed(1)} → ${currRsi.toFixed(1)})`, 5);
+    }
+  }
+}
+
+/**
+ * 4. Order Flow Momentum — Real rolling taker CVD delta + intensity confirmation
+ */
+export class OrderFlowMomentumStrategy extends BaseStrategy {
+  private tradeCount = 0;
+  constructor() {
+    super('orderFlowMomentum');
+  }
+  public override reset(): void {
+    super.reset();
+    this.tradeCount = 0;
+  }
+  public override processTrade(ctx: StrategyContext, _trade: AggTrade): void {
+    this.tradeCount++;
+    if (this.tradeCount < 15) return;
+    this.tradeCount = 0;
+
+    const of = ctx.orderFlow;
+    if (of.tradeIntensity < 2.5) return;
+
+    if (of.buyRatio5s >= 0.72 && of.delta5s > 0 && of.delta30s >= 0) {
+      this.emit(
+        ctx,
+        'buy',
+        `Agresif Alıcı Akışı: %${Math.round(of.buyRatio5s * 100)} (${of.tradeIntensity.toFixed(1)} işl/sn)`,
+        4
+      );
+    } else if (of.sellRatio5s >= 0.72 && of.delta5s < 0 && of.delta30s <= 0) {
+      this.emit(
+        ctx,
+        'sell',
+        `Agresif Satıcı Akışı: %${Math.round(of.sellRatio5s * 100)} (${of.tradeIntensity.toFixed(1)} işl/sn)`,
+        4
+      );
+    }
+  }
+}
+
+/**
+ * 5. Liquidity Gaps — Real order book price step vacuum detection
+ */
+export class LiquidityGapsStrategy extends BaseStrategy {
+  constructor() {
+    super('liquidityGaps');
+  }
+  public override analyzeOrderBook(ctx: StrategyContext): void {
+    const ms = ctx.microstructure;
+    if (!ms || ms.gaps.length === 0) return;
+    const dec = getDecimalPlaces(ctx.marketData.price);
+
+    const askGap = ms.gaps.find((g) => g.side === 'ask' && g.gapPct >= 0.1);
+    if (askGap && ms.weightedImbalance > 0.15) {
+      this.emit(ctx, 'buy', `Ask Likidite Boşluğu %${askGap.gapPct.toFixed(2)} @ ${askGap.fromPrice.toFixed(dec)}`, 3);
+      return;
+    }
+    const bidGap = ms.gaps.find((g) => g.side === 'bid' && g.gapPct >= 0.1);
+    if (bidGap && ms.weightedImbalance < -0.15) {
+      this.emit(ctx, 'sell', `Bid Likidite Boşluğu %${bidGap.gapPct.toFixed(2)} @ ${bidGap.fromPrice.toFixed(dec)}`, 3);
+    }
+  }
+}
+
+/**
+ * 6. Breakout Pattern — Donchian range break + Volume Z-score + body ratio
+ */
+export class BreakoutPatternStrategy extends BaseStrategy {
+  private readonly lookback = 25;
+  constructor() {
+    super('breakoutPattern');
+  }
+  public override periodicAnalyze(ctx: StrategyContext): void {
+    const c = ctx.candles;
+    if (c.length < this.lookback + 2) return;
+    const recent = c.slice(-this.lookback - 1);
+    const last = recent[recent.length - 1];
+    const prior = recent.slice(0, -1);
+
+    const maxH = Math.max(...prior.map((x) => x.high));
+    const minL = Math.min(...prior.map((x) => x.low));
+    const volZ = calculateZScore(last.volume, prior.map((x) => x.volume));
+    const range = Math.max(1e-12, last.high - last.low);
+    const bodyRatio = Math.abs(last.close - last.open) / range;
+
+    if (last.close > maxH && volZ >= 1.2 && bodyRatio >= 0.5) {
+      this.emit(ctx, 'buy', `Donchian Üst Kırılım (Hacim Z: +${volZ.toFixed(1)})`, 4);
+    } else if (last.close < minL && volZ >= 1.2 && bodyRatio >= 0.5) {
+      this.emit(ctx, 'sell', `Donchian Alt Kırılım (Hacim Z: +${volZ.toFixed(1)})`, 4);
+    }
+  }
+}
+
+/**
+ * 7. Support & Resistance — Multi-touch clustered swing pivots + rejection wick geometry
+ */
+export class SupportResistanceStrategy extends BaseStrategy {
+  constructor() {
+    super('supportResistance');
+  }
+  public override periodicAnalyze(ctx: StrategyContext): void {
+    const c = ctx.candles;
+    if (c.length < 50) return;
+    const slice = c.slice(-90);
+    const pivots = detectSwingPivots(slice, 3, 2);
+    const last = slice[slice.length - 1];
+    const range = Math.max(1e-12, last.high - last.low);
+    const upperWick = (last.high - Math.max(last.open, last.close)) / range;
+    const lowerWick = (Math.min(last.open, last.close) - last.low) / range;
+    const tol = 0.0022;
+
+    const resistLevels = pivots.highs.map((i) => slice[i].high);
+    const supportLevels = pivots.lows.map((i) => slice[i].low);
+
+    const nearResist = resistLevels.filter((lvl) => Math.abs(last.high - lvl) / lvl <= tol);
+    if (nearResist.length >= 2 && (upperWick >= 0.4 || last.close < last.open)) {
+      this.emit(ctx, 'sell', `Çoklu Direnç Reddi (${nearResist.length} temas)`, 3);
+      return;
+    }
+
+    const nearSupport = supportLevels.filter((lvl) => Math.abs(last.low - lvl) / lvl <= tol);
+    if (nearSupport.length >= 2 && (lowerWick >= 0.4 || last.close > last.open)) {
+      this.emit(ctx, 'buy', `Çoklu Destek Tepkisi (${nearSupport.length} temas)`, 3);
+    }
+  }
+}
+
+/**
+ * 8. Fibonacci Retracement — Golden pocket (0.382 / 0.5 / 0.618 / 0.786) + reversal candle
+ */
+export class FibonacciRetracementStrategy extends BaseStrategy {
+  private readonly levels = [0.382, 0.5, 0.618, 0.786];
+  private readonly tol = 0.0025;
+  constructor() {
+    super('fibonacciRetracement');
+  }
+  public override periodicAnalyze(ctx: StrategyContext): void {
+    const c = ctx.candles;
+    if (c.length < 80) return;
+    const slice = c.slice(-100);
+    let high = -Infinity;
+    let low = Infinity;
+    let hIdx = 0;
+    let lIdx = 0;
+    for (let i = 0; i < slice.length - 2; i++) {
+      if (slice[i].high > high) {
+        high = slice[i].high;
+        hIdx = i;
+      }
+      if (slice[i].low < low) {
+        low = slice[i].low;
+        lIdx = i;
+      }
+    }
+    const span = high - low;
+    if (!Number.isFinite(span) || span <= 0) return;
+    const last = slice[slice.length - 1];
+
+    if (hIdx > lIdx && last.close > last.open) {
+      const retr = (high - last.close) / span;
+      const hit = this.levels.find((L) => Math.abs(retr - L) <= this.tol);
+      if (hit) {
+        this.emit(ctx, 'buy', `Fibo %${(hit * 100).toFixed(1)} Altın Destek Tepkisi`, hit === 0.618 ? 4 : 3);
+      }
+    } else if (lIdx > hIdx && last.close < last.open) {
+      const retr = (last.close - low) / span;
+      const hit = this.levels.find((L) => Math.abs(retr - L) <= this.tol);
+      if (hit) {
+        this.emit(ctx, 'sell', `Fibo %${(hit * 100).toFixed(1)} Altın Direnç Reddi`, hit === 0.618 ? 4 : 3);
+      }
+    }
+  }
+}
+
+/**
+ * 9. Volume Profile (VPVR) — Real POC / VAH / VAL rejection & high-volume surge
+ */
+export class VolumeProfileStrategy extends BaseStrategy {
+  constructor() {
+    super('volumeProfile');
+  }
+  public override periodicAnalyze(ctx: StrategyContext): void {
+    const vp = ctx.indicators.volumeProfile;
+    const c = ctx.candles;
+    if (!vp || c.length < 25) return;
+
+    const last = c[c.length - 1];
+    const range = Math.max(1e-12, last.high - last.low);
+    const closePos = (last.close - last.low) / range;
+    const volZ = ctx.indicators.volZScore ?? 0;
+
+    // Bounce from VAL with strong upper close
+    if (last.low <= vp.val * 1.0015 && last.close > vp.val && closePos >= 0.65) {
+      this.emit(ctx, 'buy', `VPVR VAL Destek Reclaim (POC: ${vp.poc.toFixed(getDecimalPlaces(vp.poc))})`, 4);
+      return;
+    }
+    // Rejection from VAH with weak lower close
+    if (last.high >= vp.vah * 0.9985 && last.close < vp.vah && closePos <= 0.35) {
+      this.emit(ctx, 'sell', `VPVR VAH Direnç Reddi (POC: ${vp.poc.toFixed(getDecimalPlaces(vp.poc))})`, 4);
+      return;
+    }
+    // High-volume institutional spike near POC breakout
+    if (volZ >= 1.8) {
+      if (closePos >= 0.72 && last.close > vp.poc) {
+        this.emit(ctx, 'buy', `Hacim Patlaması (Z:+${volZ.toFixed(1)}) POC Üzeri`, 3);
+      } else if (closePos <= 0.28 && last.close < vp.poc) {
+        this.emit(ctx, 'sell', `Hacim Patlaması (Z:+${volZ.toFixed(1)}) POC Altı`, 3);
+      }
+    }
+  }
+}
+
+/**
+ * 10. Smart Money Concepts — Fair Value Gap (FVG) + Displacement Body Ratio
+ */
+export class SmartMoneyConceptsStrategy extends BaseStrategy {
+  private readonly minGapPct = 0.06;
+  constructor() {
+    super('smartMoneyConcepts');
+  }
+  public override periodicAnalyze(ctx: StrategyContext): void {
+    const c = ctx.candles;
+    if (c.length < 5) return;
+    const c1 = c[c.length - 3];
+    const mid = c[c.length - 2];
+    const c3 = c[c.length - 1];
+
+    const midRange = Math.max(1e-12, mid.high - mid.low);
+    const displacement = Math.abs(mid.close - mid.open) / midRange;
+    if (displacement < 0.6) return;
+
+    const bullGapPct = ((c3.low - c1.high) / c3.low) * 100;
+    if (mid.close > mid.open && bullGapPct >= this.minGapPct) {
+      this.emit(ctx, 'buy', `Bullish FVG (%${bullGapPct.toFixed(2)}) + Displacement`, 4);
+      return;
+    }
+    const bearGapPct = ((c1.low - c3.high) / c3.high) * 100;
+    if (mid.close < mid.open && bearGapPct >= this.minGapPct) {
+      this.emit(ctx, 'sell', `Bearish FVG (%${bearGapPct.toFixed(2)}) + Displacement`, 4);
+    }
+  }
+}
+
+/**
+ * 11. Divergence Detection — Multi-pivot Regular & Hidden Divergences on RSI + MACD Histogram
+ */
+export class DivergenceDetectionStrategy extends BaseStrategy {
+  constructor() {
+    super('divergenceDetection');
+  }
+  public override periodicAnalyze(ctx: StrategyContext): void {
+    const c = ctx.candles;
+    const { rsi, macd } = ctx.indicators;
+    if (c.length < 50 || rsi.length < 50 || macd.histogram.length < 50) return;
+
+    const lookback = 45;
+    const slice = c.slice(-lookback);
+    const rsiSlice = rsi.slice(-lookback);
+    const histSlice = macd.histogram.slice(-lookback);
+    const pivots = detectSwingPivots(slice, 3, 2);
+
+    if (pivots.lows.length >= 2) {
+      const i1 = pivots.lows[pivots.lows.length - 2];
+      const i2 = pivots.lows[pivots.lows.length - 1];
+      const r1 = rsiSlice[i1];
+      const r2 = rsiSlice[i2];
+      const h1 = histSlice[i1];
+      const h2 = histSlice[i2];
+      if (slice[i2].low < slice[i1].low && Number.isFinite(r1) && Number.isFinite(r2) && r2 > r1 + 1.5) {
+        const macdConfirm = Number.isFinite(h1) && Number.isFinite(h2) && h2 > h1;
+        this.emit(
+          ctx,
+          'buy',
+          macdConfirm ? 'Çift Boğa Uyuşmazlığı (RSI + MACD)' : 'Pivot Boğa RSI Uyuşmazlığı',
+          macdConfirm ? 5 : 4
+        );
+        return;
+      }
+    }
+
+    if (pivots.highs.length >= 2) {
+      const i1 = pivots.highs[pivots.highs.length - 2];
+      const i2 = pivots.highs[pivots.highs.length - 1];
+      const r1 = rsiSlice[i1];
+      const r2 = rsiSlice[i2];
+      const h1 = histSlice[i1];
+      const h2 = histSlice[i2];
+      if (slice[i2].high > slice[i1].high && Number.isFinite(r1) && Number.isFinite(r2) && r2 < r1 - 1.5) {
+        const macdConfirm = Number.isFinite(h1) && Number.isFinite(h2) && h2 < h1;
+        this.emit(
+          ctx,
+          'sell',
+          macdConfirm ? 'Çift Ayı Uyuşmazlığı (RSI + MACD)' : 'Pivot Ayı RSI Uyuşmazlığı',
+          macdConfirm ? 5 : 4
+        );
+      }
+    }
+  }
+}
+
+/**
+ * 12. Market Structure — BOS & CHoCH with candle body close confirmation
+ */
+export class MarketStructureStrategy extends BaseStrategy {
+  constructor() {
+    super('marketStructure');
+  }
+  public override periodicAnalyze(ctx: StrategyContext): void {
+    const c = ctx.candles;
+    if (c.length < 30) return;
+    const slice = c.slice(-70);
+    const pivots = detectSwingPivots(slice, 3, 2);
+    if (pivots.highs.length < 2 || pivots.lows.length < 2) return;
+
+    const last = slice[slice.length - 1];
+    const prev = slice[slice.length - 2];
+    const ph1 = slice[pivots.highs[pivots.highs.length - 2]].high;
+    const ph2 = slice[pivots.highs[pivots.highs.length - 1]].high;
+    const pl1 = slice[pivots.lows[pivots.lows.length - 2]].low;
+    const pl2 = slice[pivots.lows[pivots.lows.length - 1]].low;
+
+    if (prev.close <= ph2 && last.close > ph2) {
+      const isChoch = ph2 < ph1; // Breaking lower-high signals trend reversal
+      this.emit(ctx, 'buy', isChoch ? 'Yukarı CHoCH Yapı Dönüşü' : 'Yukarı BOS Yapı Kırılımı', isChoch ? 5 : 4);
+    } else if (prev.close >= pl2 && last.close < pl2) {
+      const isChoch = pl2 > pl1; // Breaking higher-low signals trend reversal
+      this.emit(ctx, 'sell', isChoch ? 'Aşağı CHoCH Yapı Dönüşü' : 'Aşağı BOS Yapı Kırılımı', isChoch ? 5 : 4);
+    }
+  }
+}
+
+/**
+ * 13. Institutional Order Flow — Cont-Kukanov-Stoikov OFI + Weighted Book Imbalance
+ */
+export class InstitutionalOrderFlowStrategy extends BaseStrategy {
+  constructor() {
+    super('institutionalOrderFlow');
+  }
+  public override analyzeOrderBook(ctx: StrategyContext): void {
+    const ms = ctx.microstructure;
+    if (!ms) return;
+
+    if (ms.weightedImbalance >= 0.42 && ms.ofiNormalized >= 0.35 && ms.top5Ratio >= 1.8) {
+      this.emit(
+        ctx,
+        'buy',
+        `Kurumsal OFI +${ms.ofiNormalized.toFixed(2)} | Bid/Ask ${ms.top5Ratio.toFixed(1)}x`,
+        4
+      );
+    } else if (ms.weightedImbalance <= -0.42 && ms.ofiNormalized <= -0.35 && ms.top5Ratio <= 0.56) {
+      this.emit(
+        ctx,
+        'sell',
+        `Kurumsal OFI ${ms.ofiNormalized.toFixed(2)} | Ask/Bid ${(1 / Math.max(0.05, ms.top5Ratio)).toFixed(1)}x`,
+        4
+      );
+    }
+  }
+}
+
+/**
+ * 14. Micro Spread Arbitrage — Spread Z-score widening + micro-price skew mean reversion
+ */
+export class MicroSpreadArbitrageStrategy extends BaseStrategy {
+  constructor() {
+    super('microSpreadArbitrage');
+  }
+  public override analyzeOrderBook(ctx: StrategyContext): void {
+    const ms = ctx.microstructure;
+    if (!ms) return;
+
+    if (ms.spreadBps >= 6 && ms.spreadZScore >= 2.0) {
+      const cur = ctx.marketData.price || ms.midPrice;
+      if (cur < ms.microPrice && ms.microPriceSkewPct > 0.005) {
+        this.emit(ctx, 'buy', `Geniş Spread (${ms.spreadBps.toFixed(1)} bps, Z:+${ms.spreadZScore.toFixed(1)})`, 2);
+      } else if (cur > ms.microPrice && ms.microPriceSkewPct < -0.005) {
+        this.emit(ctx, 'sell', `Geniş Spread (${ms.spreadBps.toFixed(1)} bps, Z:+${ms.spreadZScore.toFixed(1)})`, 2);
+      }
+    }
+  }
+}
+
+/**
+ * 15. VWAP Reversion — True Session VWAP with ±2.0σ Z-Score band reversion
+ */
+export class VWAPReversionStrategy extends BaseStrategy {
+  constructor() {
+    super('vwapReversion');
+  }
+  public override periodicAnalyze(ctx: StrategyContext): void {
+    const z = ctx.indicators.vwapZScore;
+    const rsi = ctx.indicators.rsiLast;
+    if (z === null || !Number.isFinite(z)) return;
+
+    if (z >= 1.95 && (rsi === null || rsi >= 62)) {
+      this.emit(ctx, 'sell', `VWAP Üstü Sapma (Z: +${z.toFixed(2)}σ)`, 4);
+    } else if (z <= -1.95 && (rsi === null || rsi <= 38)) {
+      this.emit(ctx, 'buy', `VWAP Altı Sapma (Z: ${z.toFixed(2)}σ)`, 4);
+    }
+  }
+}
+
+/**
+ * 16. SuperTrend — True recursive Wilder ATR trailing band FLIP detection
+ */
+export class SuperTrendStrategy extends BaseStrategy {
+  constructor() {
+    super('superTrend');
+  }
+  public override periodicAnalyze(ctx: StrategyContext): void {
+    const st = ctx.indicators.superTrend;
+    if (st.length < 3) return;
+    const last = st[st.length - 1];
+    const prev = st[st.length - 2];
+
+    if (prev.direction === -1 && last.direction === 1) {
+      this.emit(ctx, 'buy', `SuperTrend AL Dönüşü @ ${last.value.toFixed(getDecimalPlaces(last.value))}`, 4);
+    } else if (prev.direction === 1 && last.direction === -1) {
+      this.emit(ctx, 'sell', `SuperTrend SAT Dönüşü @ ${last.value.toFixed(getDecimalPlaces(last.value))}`, 4);
+    }
+  }
+}
+
+/**
+ * 17. CVD Absorption — Heavy aggressive volume failing to displace price (whale limit absorption)
+ */
+export class CVDAbsorptionStrategy extends BaseStrategy {
+  constructor() {
+    super('cvdAbsorption');
+  }
+  public override periodicAnalyze(ctx: StrategyContext): void {
+    const of = ctx.orderFlow;
+    const c = ctx.candles;
+    if (c.length < 5 || of.tradeIntensity < 2) return;
+    const last = c[c.length - 1];
+    const pctBody = Math.abs(last.close - last.open) / Math.max(1e-12, last.open) * 100;
+
+    // Sellers pounding aggressively (>68%) while price refuses to drop (<0.08% body or green close)
+    if (of.sellRatio5s >= 0.68 && of.delta30s < 0 && last.close >= last.open && pctBody <= 0.12) {
+      this.emit(ctx, 'buy', `Balina Alış Emilimi (Satıcı %${Math.round(of.sellRatio5s * 100)} emildi)`, 5);
+    }
+    // Buyers pounding aggressively (>68%) while price stalls or turns red
+    else if (of.buyRatio5s >= 0.68 && of.delta30s > 0 && last.close <= last.open && pctBody <= 0.12) {
+      this.emit(ctx, 'sell', `Balina Satış Emilimi (Alıcı %${Math.round(of.buyRatio5s * 100)} emildi)`, 5);
+    }
+  }
+}
+
+/**
+ * 18. EMA Ribbon & TTM Squeeze — BB inside KC release + EMA 9/21/50 + ADX filter
+ */
+export class EMARibbonSqueezeStrategy extends BaseStrategy {
+  constructor() {
+    super('emaRibbonSqueeze');
+  }
+  public override periodicAnalyze(ctx: StrategyContext): void {
+    const ind = ctx.indicators;
+    const idx = ctx.candles.length - 1;
+    if (idx < 55) return;
+
+    const e9 = ind.ema9[idx];
+    const e21 = ind.ema21[idx];
+    const e50 = ind.ema50[idx];
+    const adx = ind.adx.adxLast ?? 0;
+    const hist = ind.macd.histogram[idx];
+    if (!Number.isFinite(e9) || !Number.isFinite(e21) || !Number.isFinite(e50)) return;
+
+    if (ind.squeezeFired === 'bull' && e9 > e21) {
+      this.emit(ctx, 'buy', `TTM Squeeze Patlaması (Yukarı, ADX ${adx.toFixed(1)})`, 5);
+    } else if (ind.squeezeFired === 'bear' && e9 < e21) {
+      this.emit(ctx, 'sell', `TTM Squeeze Patlaması (Aşağı, ADX ${adx.toFixed(1)})`, 5);
+    } else if (adx >= 24 && Number.isFinite(hist)) {
+      if (e9 > e21 && e21 > e50 && hist > 0 && ctx.candles[idx].close > e9) {
+        const prevHist = ind.macd.histogram[idx - 1];
+        if (Number.isFinite(prevHist) && prevHist <= 0) {
+          this.emit(ctx, 'buy', `EMA 9/21/50 Ribbon Momentum (ADX ${adx.toFixed(1)})`, 4);
+        }
+      } else if (e9 < e21 && e21 < e50 && hist < 0 && ctx.candles[idx].close < e9) {
+        const prevHist = ind.macd.histogram[idx - 1];
+        if (Number.isFinite(prevHist) && prevHist >= 0) {
+          this.emit(ctx, 'sell', `EMA 9/21/50 Ribbon Momentum (ADX ${adx.toFixed(1)})`, 4);
+        }
+      }
+    }
+  }
+}
+
+export function createAllStrategies(): Record<StrategyKey, BaseStrategy> {
+  return {
+    wallBounce: new WallBounceStrategy(),
+    velocityScalping: new VelocityScalpingStrategy(),
+    rsiDivergence: new RsiDivergenceStrategy(),
+    orderFlowMomentum: new OrderFlowMomentumStrategy(),
+    liquidityGaps: new LiquidityGapsStrategy(),
+    breakoutPattern: new BreakoutPatternStrategy(),
+    supportResistance: new SupportResistanceStrategy(),
+    fibonacciRetracement: new FibonacciRetracementStrategy(),
+    volumeProfile: new VolumeProfileStrategy(),
+    smartMoneyConcepts: new SmartMoneyConceptsStrategy(),
+    divergenceDetection: new DivergenceDetectionStrategy(),
+    marketStructure: new MarketStructureStrategy(),
+    institutionalOrderFlow: new InstitutionalOrderFlowStrategy(),
+    microSpreadArbitrage: new MicroSpreadArbitrageStrategy(),
+    vwapReversion: new VWAPReversionStrategy(),
+    superTrend: new SuperTrendStrategy(),
+    cvdAbsorption: new CVDAbsorptionStrategy(),
+    emaRibbonSqueeze: new EMARibbonSqueezeStrategy(),
+  };
+}
+
+/**
+ * Multi-Strategy Confluence Engine with live score charge decay & directional cooldowns
+ */
+export class ConfluenceEngine {
+  private proposals: StrategyProposal[] = [];
+  private lastSignalTime = 0;
+  private lastSignalTimeByDirection: Record<SignalDirection, number> = { buy: 0, sell: 0 };
+
+  public reset(): void {
+    this.proposals = [];
+    this.lastSignalTime = 0;
+    this.lastSignalTimeByDirection = { buy: 0, sell: 0 };
+  }
+
+  public prune(settings: TradingSettings): void {
+    const now = Date.now();
+    const timeout = settings.cooldowns.proposalTimeoutMs || 3000;
+    this.proposals = this.proposals.filter((p) => now - p.timestamp < timeout);
+  }
+
+  public propose(
+    strategy: StrategyKey,
+    direction: SignalDirection,
+    reason: string,
+    score: number,
+    settings: TradingSettings
+  ): { triggered: boolean; direction?: SignalDirection; proposals?: StrategyProposal[] } {
+    const now = Date.now();
+    const displayName = STRATEGY_METADATA_MAP[strategy]?.displayName ?? strategy;
+    this.proposals = this.proposals.filter((p) => p.strategy !== strategy);
+    this.proposals.push({
+      strategy,
+      displayName,
+      direction,
+      reason,
+      score,
+      timestamp: now,
+    });
+
+    this.prune(settings);
+
+    const globalCd = settings.cooldowns.signalMs ?? 15_000;
+    const sameDirCd = settings.cooldowns.sameDirectionMs ?? 30_000;
+    if (now - this.lastSignalTime < globalCd) {
+      return { triggered: false };
+    }
+
+    const buyProposals = this.proposals.filter((p) => p.direction === 'buy');
+    const sellProposals = this.proposals.filter((p) => p.direction === 'sell');
+    const buyScore = buyProposals.reduce((s, p) => s + p.score, 0);
+    const sellScore = sellProposals.reduce((s, p) => s + p.score, 0);
+    const minThreshold = settings.confluenceThreshold;
+
+    if (buyScore >= minThreshold && buyScore > sellScore) {
+      if (now - this.lastSignalTimeByDirection.buy < sameDirCd) return { triggered: false };
+      this.lastSignalTime = now;
+      this.lastSignalTimeByDirection.buy = now;
+      this.proposals = [];
+      return { triggered: true, direction: 'buy', proposals: buyProposals };
+    }
+
+    if (sellScore >= minThreshold && sellScore > buyScore) {
+      if (now - this.lastSignalTimeByDirection.sell < sameDirCd) return { triggered: false };
+      this.lastSignalTime = now;
+      this.lastSignalTimeByDirection.sell = now;
+      this.proposals = [];
+      return { triggered: true, direction: 'sell', proposals: sellProposals };
+    }
+
+    return { triggered: false };
+  }
+
+  public getState(settings: TradingSettings): ConfluenceState {
+    const now = Date.now();
+    this.prune(settings);
+
+    const buyScore = this.proposals
+      .filter((p) => p.direction === 'buy')
+      .reduce((s, p) => s + p.score, 0);
+    const sellScore = this.proposals
+      .filter((p) => p.direction === 'sell')
+      .reduce((s, p) => s + p.score, 0);
+
+    return {
+      buyScore,
+      sellScore,
+      threshold: settings.confluenceThreshold,
+      proposals: [...this.proposals].sort((a, b) => b.timestamp - a.timestamp),
+      globalCooldownRemainingMs: Math.max(0, (settings.cooldowns.signalMs ?? 0) - (now - this.lastSignalTime)),
+      buyCooldownRemainingMs: Math.max(
+        0,
+        (settings.cooldowns.sameDirectionMs ?? 0) - (now - this.lastSignalTimeByDirection.buy)
+      ),
+      sellCooldownRemainingMs: Math.max(
+        0,
+        (settings.cooldowns.sameDirectionMs ?? 0) - (now - this.lastSignalTimeByDirection.sell)
+      ),
+    };
+  }
+}
