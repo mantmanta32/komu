@@ -645,8 +645,29 @@ export default function App() {
                 </div>
 
                 {confluence.proposals.length > 0 && (
-                  <div className="text-[10px] font-mono-tabular text-[var(--text-secondary)] truncate max-w-[360px]">
-                    Son: {confluence.proposals[0].displayName} ({confluence.proposals[0].direction === 'buy' ? 'AL' : 'SAT'} +{confluence.proposals[0].score} · {(confluence.proposalExpiresInMs / 1000).toFixed(1)}s)
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] font-mono-tabular text-[var(--text-secondary)] sm:max-w-[460px] sm:justify-end">
+                    {confluence.proposals.map((p, idx) => (
+                      <span
+                        key={`${p.strategy}_${idx}`}
+                        title={`${p.displayName} (${p.direction === 'buy' ? 'AL' : 'SAT'} +${p.score}): ${p.reason}`}
+                        className="whitespace-nowrap"
+                      >
+                        <span className="text-[var(--text-main)]">{p.displayName}</span>{' '}
+                        <strong
+                          style={{
+                            color: p.direction === 'buy' ? 'var(--positive)' : 'var(--negative)',
+                          }}
+                        >
+                          +{p.score}
+                        </strong>
+                        {idx < confluence.proposals.length - 1 && (
+                          <span className="text-[var(--text-muted)] ml-1.5">·</span>
+                        )}
+                      </span>
+                    ))}
+                    <span className="text-[var(--text-muted)] whitespace-nowrap">
+                      ({(confluence.proposalExpiresInMs / 1000).toFixed(1)}s)
+                    </span>
                   </div>
                 )}
               </div>
@@ -768,10 +789,14 @@ export default function App() {
         stats={stats}
         currentSymbol={snapshot.currentSymbol}
         currentPrice={marketData.price}
+        symbolPrices={snapshot.symbolPrices}
         focusedSignalId={focusedSignalId}
         onFocusSignal={(id) => setFocusedSignalId((prev) => (prev === id ? null : id))}
         onManualMark={(id, status) => engineRef.current?.manualMarkSignal(id, status)}
         onCancelPendingSignal={(id) => engineRef.current?.cancelPendingSignal(id)}
+        onUpdateAnnotation={(id, note, tags) =>
+          engineRef.current?.updateSignalAnnotation(id, note, tags)
+        }
       />
 
       <NotificationStack

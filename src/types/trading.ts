@@ -103,6 +103,7 @@ export interface OrderBookMicrostructure {
   top5Ratio: number; // bid / ask ratio
   ofi: number; // Cont-Kukanov-Stoikov Order Flow Imbalance
   ofiNormalized: number; // -1 to +1
+  depthLevels: number; // Number of synchronized levels per side
   walls: WallInfo[];
   gaps: LiquidityGap[];
 }
@@ -289,7 +290,18 @@ export interface TradingSignal {
   beDone?: boolean;
   trailingStage?: number; // 0 = initial, 1 = breakeven, 2 = trailing lock
   note?: string;
+  tags?: string[];
 }
+
+export const SIGNAL_PRESET_TAGS = [
+  'haber',
+  'likidite avı',
+  'breakout',
+  'stop hunt',
+  'funding',
+  'retest',
+  'sahte kırılım',
+] as const;
 
 export interface PendingSignal {
   id: string;
@@ -317,8 +329,21 @@ export interface StrategyAttribution {
   tp: number;
   sl: number;
   closed: number;
+  wins: number;
+  losses: number;
+  winRate: number; // R-based: wins / (wins + losses) * 100
+  avgR: number;
+}
+
+export interface TagAttribution {
+  tag: string;
+  total: number;
+  closed: number;
+  wins: number;
+  losses: number;
   winRate: number;
   avgR: number;
+  cumulativeR: number;
 }
 
 export interface CUSUMDriftState {
@@ -340,7 +365,11 @@ export interface PerformanceStats {
   closed: number;
   tp: number;
   sl: number;
-  winRate: number;
+  winCount: number;
+  lossCount: number;
+  flatCount: number;
+  winRate: number; // R-based: winCount / (winCount + lossCount) * 100 (includes trailing/breakeven/manual closes)
+  tpSlWinRate: number; // Strict TP / (TP + SL) * 100
   profitFactor: number | null;
   expectancyR: number;
   avgWinR: number;
@@ -352,6 +381,7 @@ export interface PerformanceStats {
   currentStreak: number; // positive = win streak, negative = loss streak
   bestWinStreak: number;
   attributions: StrategyAttribution[];
+  tagAttributions: TagAttribution[];
   cusum: CUSUMDriftState;
 }
 
@@ -430,6 +460,7 @@ export interface EngineSnapshot {
   currentSymbol: string;
   currentTimeframe: Timeframe;
   marketData: MarketData;
+  symbolPrices: Record<string, number>;
   orderBook: OrderBook;
   microstructure: OrderBookMicrostructure | null;
   recentSpoofs: SpoofEvent[];

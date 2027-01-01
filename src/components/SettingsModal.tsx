@@ -657,9 +657,16 @@ export function SettingsModal({
                             <span className="text-[11px] font-semibold text-[var(--text-main)] truncate">
                               {strat.displayName}
                             </span>
-                            <span className="text-[10px] font-mono-tabular text-[var(--text-muted)] shrink-0">
+                            <span
+                              className="text-[10px] font-mono-tabular text-[var(--text-muted)] shrink-0"
+                              title={
+                                attr && attr.closed > 0
+                                  ? `R-bazlı: ${attr.wins}W / ${attr.losses}L · Ort. ${attr.avgR >= 0 ? '+' : ''}${attr.avgR.toFixed(2)}R`
+                                  : undefined
+                              }
+                            >
                               +{strat.defaultWeight}p
-                              {attr && attr.closed > 0 && ` · %${attr.winRate.toFixed(0)}`}
+                              {attr && attr.wins + attr.losses > 0 && ` · %${attr.winRate.toFixed(0)}`}
                             </span>
                           </div>
                           <p className="text-[10px] text-[var(--text-secondary)] leading-snug">
@@ -780,17 +787,30 @@ export function SettingsModal({
                 </div>
               </div>
               <div>
-                <div className="text-[10px] text-[var(--text-secondary)]">Başarı (TP / SL)</div>
+                <div className="text-[10px] text-[var(--text-secondary)]">
+                  Sonuç (TP / SL / Kap.)
+                </div>
                 <div className="text-[13px] font-bold">
                   <span style={{ color: 'var(--positive)' }}>{stats.tp}</span>
                   <span className="text-[var(--text-muted)]"> / </span>
                   <span style={{ color: 'var(--negative)' }}>{stats.sl}</span>
+                  <span className="text-[var(--text-muted)]"> / </span>
+                  <span className="text-[var(--text-secondary)]">
+                    {Math.max(0, stats.closed - stats.tp - stats.sl)}
+                  </span>
                 </div>
               </div>
-              <div>
-                <div className="text-[10px] text-[var(--text-secondary)]">Kazanma Oranı</div>
+              <div
+                title={`R-bazlı: ${stats.winCount} kazanç (R>0) / ${stats.lossCount} kayıp (R<0)${stats.flatCount > 0 ? ` / ${stats.flatCount} sıfır (0R)` : ''} · Yalnız TP/(TP+SL): %${stats.tpSlWinRate.toFixed(1)}`}
+              >
+                <div className="text-[10px] text-[var(--text-secondary)]">Kazanma (R Bazlı)</div>
                 <div className="text-[13px] font-bold text-[var(--primary)]">
-                  {stats.closed > 0 ? `%${stats.winRate.toFixed(1)}` : 'N/A'}
+                  {stats.winCount + stats.lossCount > 0 ? `%${stats.winRate.toFixed(1)}` : 'N/A'}
+                  {stats.tp + stats.sl > 0 && stats.closed > stats.tp + stats.sl && (
+                    <span className="text-[10px] font-normal text-[var(--text-muted)] ml-1">
+                      (TP %{stats.tpSlWinRate.toFixed(0)})
+                    </span>
+                  )}
                 </div>
               </div>
               <div>
@@ -892,6 +912,37 @@ export function SettingsModal({
               )}
             </div>
 
+            {stats.tagAttributions.length > 0 && (
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5 rounded border border-[var(--border)] bg-[var(--panel-elevated)] font-mono-tabular text-[10px]">
+                <span className="text-[var(--text-secondary)] font-semibold">Etiket Atıfı (R):</span>
+                {stats.tagAttributions.map((ta) => (
+                  <span key={ta.tag} className="whitespace-nowrap">
+                    <span className="text-[var(--primary)]">#{ta.tag}</span>{' '}
+                    <span className="text-[var(--text-muted)]">
+                      {ta.total}
+                      {ta.wins + ta.losses > 0 ? ` · %${ta.winRate.toFixed(0)}` : ''}
+                    </span>
+                    {ta.closed > 0 && (
+                      <strong
+                        className="ml-1"
+                        style={{
+                          color:
+                            ta.avgR > 0
+                              ? 'var(--positive)'
+                              : ta.avgR < 0
+                                ? 'var(--negative)'
+                                : 'var(--text-secondary)',
+                        }}
+                      >
+                        {ta.avgR >= 0 ? '+' : ''}
+                        {ta.avgR.toFixed(2)}R
+                      </strong>
+                    )}
+                  </span>
+                ))}
+              </div>
+            )}
+
             {/* Table */}
             <div className="max-h-[260px] overflow-auto rounded border border-[var(--border)]">
               <table className="w-full border-collapse text-[11px] font-mono-tabular">
@@ -928,7 +979,24 @@ export function SettingsModal({
                       return (
                         <tr key={s.id} className={`border-b border-[var(--border)] ${rowBg}`}>
                           <td className="py-1.5 px-2.5 whitespace-nowrap">{formatTime(s.timestamp)}</td>
-                          <td className="py-1.5 px-2.5 font-semibold whitespace-nowrap">{s.symbol}</td>
+                          <td className="py-1.5 px-2.5 font-semibold whitespace-nowrap">
+                            <div>{s.symbol}</div>
+                            {((s.tags && s.tags.length > 0) || s.note) && (
+                              <div
+                                className="text-[9px] font-normal text-[var(--primary)] truncate max-w-[110px]"
+                                title={[
+                                  s.tags?.map((t) => `#${t}`).join(' '),
+                                  s.note,
+                                ]
+                                  .filter(Boolean)
+                                  .join(' — ')}
+                              >
+                                {s.tags && s.tags.length > 0
+                                  ? s.tags.map((t) => `#${t}`).join(' ')
+                                  : s.note}
+                              </div>
+                            )}
+                          </td>
                           <td
                             className="py-1.5 px-2.5 font-bold whitespace-nowrap"
                             style={{ color: s.direction === 'buy' ? 'var(--positive)' : 'var(--negative)' }}
@@ -942,7 +1010,16 @@ export function SettingsModal({
                           <td className="py-1.5 px-2.5 text-right whitespace-nowrap text-[var(--negative)]">
                             {formatPrice(s.sl)}
                           </td>
-                          <td className="py-1.5 px-2.5 text-right whitespace-nowrap font-bold">{s.score}</td>
+                          <td
+                            className="py-1.5 px-2.5 text-right whitespace-nowrap font-bold"
+                            title={
+                              s.reasonsDetail && s.reasonsDetail.length > 0
+                                ? s.reasonsDetail.map((r) => `${r.displayName} +${r.score}`).join(' · ')
+                                : s.reason
+                            }
+                          >
+                            {s.score}
+                          </td>
                           <td className="py-1.5 px-2.5 whitespace-nowrap font-semibold uppercase">
                             {s.status}
                           </td>

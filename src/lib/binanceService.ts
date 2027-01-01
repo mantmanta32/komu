@@ -246,6 +246,37 @@ export async function fetchFundingRateHistory(
   }
 }
 
+export async function fetchDepthSnapshot(
+  symbol: string,
+  feed: FeedSource,
+  limit: 100 | 500 | 1000 = 500
+): Promise<{
+  lastUpdateId: number;
+  bids: [number, number][];
+  asks: [number, number][];
+}> {
+  const sym = symbol.toUpperCase();
+  const restBase = feed === 'FUTURES' ? FUTURES_REST : SPOT_REST;
+  const path = feed === 'FUTURES' ? '/fapi/v1/depth' : '/api/v3/depth';
+  const res = await fetchWithTimeout(`${restBase}${path}?symbol=${sym}&limit=${limit}`, 7000);
+  if (!res.ok) {
+    throw new Error(`${feed} depth HTTP ${res.status}`);
+  }
+  const d = (await res.json()) as {
+    lastUpdateId?: number;
+    bids?: [string, string][];
+    asks?: [string, string][];
+  };
+  if (!Array.isArray(d.bids) || !Array.isArray(d.asks)) {
+    throw new Error(`${feed} boş depth snapshot döndü`);
+  }
+  return {
+    lastUpdateId: Number(d.lastUpdateId ?? 0),
+    bids: d.bids.map(([p, q]) => [parseFloat(p), parseFloat(q)]),
+    asks: d.asks.map(([p, q]) => [parseFloat(p), parseFloat(q)]),
+  };
+}
+
 export function buildCombinedStreamUrl(
   symbol: string,
   timeframe: Timeframe,
@@ -254,13 +285,22 @@ export function buildCombinedStreamUrl(
   const lower = symbol.toLowerCase();
   const streams = [
     `${lower}@ticker`,
-    `${lower}@depth20@100ms`,
+    `${lower}@depth@100ms`,
     `${lower}@trade`,
     `${lower}@kline_${timeframe}`,
   ];
   if (lower !== 'btcusdt') {
     streams.push('btcusdt@ticker');
   }
+  const base = feed === 'FUTURES' ? FUTURES_WS : SPOT_WS;
+  return `${base}?streams=${streams.join('/')}`;
+}
+
+export function buildMultiTickerStreamUrl(
+  symbols: string[],
+  feed: FeedSource
+): string {
+  const streams = symbols.map((s) => `${s.toLowerCase()}@ticker`);
   const base = feed === 'FUTURES' ? FUTURES_WS : SPOT_WS;
   return `${base}?streams=${streams.join('/')}`;
 }

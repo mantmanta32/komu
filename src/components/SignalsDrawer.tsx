@@ -1,11 +1,12 @@
 import { useState } from 'react';
-import { X, CheckCircle2, XCircle, Square, Clock } from 'lucide-react';
-import type {
-  ConfirmationStats,
-  PendingSignal,
-  PerformanceStats,
-  SignalStatus,
-  TradingSignal,
+import { X, CheckCircle2, XCircle, Square, Clock, StickyNote } from 'lucide-react';
+import {
+  SIGNAL_PRESET_TAGS,
+  type ConfirmationStats,
+  type PendingSignal,
+  type PerformanceStats,
+  type SignalStatus,
+  type TradingSignal,
 } from '../types/trading';
 import { formatPercent, formatPrice, formatTime } from '../lib/formatters';
 
@@ -18,10 +19,12 @@ interface SignalsDrawerProps {
   stats: PerformanceStats;
   currentSymbol: string;
   currentPrice: number;
+  symbolPrices?: Record<string, number>;
   focusedSignalId?: string | null;
   onFocusSignal: (id: string) => void;
   onManualMark: (id: string, status: SignalStatus) => void;
   onCancelPendingSignal?: (id: string) => void;
+  onUpdateAnnotation?: (id: string, note: string, tags: string[]) => void;
 }
 
 export function SignalsDrawer({
@@ -33,14 +36,58 @@ export function SignalsDrawer({
   stats,
   currentSymbol,
   currentPrice,
+  symbolPrices,
   focusedSignalId,
   onFocusSignal,
   onManualMark,
   onCancelPendingSignal,
+  onUpdateAnnotation,
 }: SignalsDrawerProps) {
   const [filter, setFilter] = useState<'all' | 'active' | 'tp' | 'sl'>('all');
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [draftNote, setDraftNote] = useState('');
+  const [draftTags, setDraftTags] = useState<string[]>([]);
+  const [customTag, setCustomTag] = useState('');
 
   if (!open) return null;
+
+  const startEdit = (sig: TradingSignal) => {
+    if (editingId === sig.id) {
+      setEditingId(null);
+      return;
+    }
+    setEditingId(sig.id);
+    setDraftNote(sig.note ?? '');
+    setDraftTags(sig.tags ? [...sig.tags] : []);
+    setCustomTag('');
+  };
+
+  const toggleDraftTag = (tag: string) => {
+    const clean = tag.trim().toLowerCase();
+    setDraftTags((prev) =>
+      prev.includes(clean) ? prev.filter((t) => t !== clean) : prev.length < 6 ? [...prev, clean] : prev
+    );
+  };
+
+  const addCustomDraftTag = () => {
+    const clean = customTag.trim().toLowerCase().slice(0, 24);
+    if (!clean) return;
+    setDraftTags((prev) => (prev.includes(clean) || prev.length >= 6 ? prev : [...prev, clean]));
+    setCustomTag('');
+  };
+
+  const saveEdit = (sigId: string) => {
+    if (onUpdateAnnotation) {
+      const pending = customTag.trim().toLowerCase().slice(0, 24);
+      const finalTags =
+        pending && !draftTags.includes(pending) && draftTags.length < 6
+          ? [...draftTags, pending]
+          : draftTags;
+      onUpdateAnnotation(sigId, draftNote, finalTags);
+    }
+    setEditingId(null);
+    setCustomTag('');
+  };
 
   const filtered = signals.filter((s) => (filter === 'all' ? true : s.status === filter));
 
@@ -53,8 +100,11 @@ export function SignalsDrawer({
             <h2 className="font-display text-[16px] font-bold tracking-wide text-[var(--primary)]">
               SİNYALLER & PERFORMANS
             </h2>
-            <p className="text-[10px] font-mono-tabular text-[var(--text-secondary)]">
-              Win %{stats.closed > 0 ? stats.winRate.toFixed(1) : '0.0'} · Exp{' '}
+            <p
+              className="text-[10px] font-mono-tabular text-[var(--text-secondary)]"
+              title={`R-bazlı (tüm kapanışlar): ${stats.winCount}W / ${stats.lossCount}L${stats.flatCount > 0 ? ` / ${stats.flatCount} flat` : ''} · Yalnız TP/(TP+SL): %${stats.tpSlWinRate.toFixed(1)}`}
+            >
+              Win (R) %{stats.winCount + stats.lossCount > 0 ? stats.winRate.toFixed(1) : '0.0'} · Exp{' '}
               {stats.expectancyR >= 0 ? '+' : ''}
               {stats.expectancyR.toFixed(2)}R · Seri{' '}
               {stats.currentStreak > 0 ? `+${stats.currentStreak}W` : stats.currentStreak < 0 ? `${Math.abs(stats.currentStreak)}L` : '0'}
@@ -154,23 +204,27 @@ export function SignalsDrawer({
             </div>
           ) : (
             filtered.map((s) => {
-              const isLiveSame = s.status === 'active' && s.symbol === currentSymbol && currentPrice > 0;
+              const livePrice =
+                s.symbol.toUpperCase() === currentSymbol.toUpperCase() && currentPrice > 0
+                  ? currentPrice
+                  : (symbolPrices?.[s.symbol.toUpperCase()] ?? 0);
+              const isLiveSame = s.status === 'active' && livePrice > 0;
               const liveMovePct = isLiveSame
                 ? s.direction === 'buy'
-                  ? ((currentPrice - s.price) / s.price) * 100
-                  : ((s.price - currentPrice) / s.price) * 100
+                  ? ((livePrice - s.price) / s.price) * 100
+                  : ((s.price - livePrice) / s.price) * 100
                 : null;
               const baseSl = s.initialSl ?? s.sl;
               const riskDist =
                 s.initialRisk && s.initialRisk > 0 ? s.initialRisk : Math.abs(s.price - baseSl);
               const liveR =
                 isLiveSame && riskDist > 0
-                  ? (s.direction === 'buy' ? currentPrice - s.price : s.price - currentPrice) / riskDist
+                  ? (s.direction === 'buy' ? livePrice - s.price : s.price - livePrice) / riskDist
                   : null;
               // Normalize progress between initial SL (0%) and TP (100%)
               const progressPct =
                 isLiveSame && s.tp !== baseSl
-                  ? Math.max(0, Math.min(100, ((currentPrice - baseSl) / (s.tp - baseSl)) * 100))
+                  ? Math.max(0, Math.min(100, ((livePrice - baseSl) / (s.tp - baseSl)) * 100))
                   : null;
 
               const isFocused = focusedSignalId === s.id;
@@ -204,9 +258,29 @@ export function SignalsDrawer({
                         {isFocused ? ' · Grafikte' : ''}
                       </span>
                     </div>
-                    <span className="text-[10px] font-mono-tabular text-[var(--text-muted)] shrink-0">
-                      {formatTime(s.timestamp)}
-                    </span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {onUpdateAnnotation && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            startEdit(s);
+                          }}
+                          className={`p-0.5 rounded cursor-pointer transition-colors ${
+                            editingId === s.id || s.note || (s.tags && s.tags.length > 0)
+                              ? 'text-[var(--primary)]'
+                              : 'text-[var(--text-muted)] hover:text-[var(--text-main)]'
+                          }`}
+                          title="Not ve etiket ekle/düzenle"
+                          aria-label="Not ve etiket ekle"
+                        >
+                          <StickyNote size={11} />
+                        </button>
+                      )}
+                      <span className="text-[10px] font-mono-tabular text-[var(--text-muted)]">
+                        {formatTime(s.timestamp)}
+                      </span>
+                    </div>
                   </div>
 
                   <div className="grid grid-cols-3 gap-2 text-[10px] font-mono-tabular">
@@ -251,8 +325,138 @@ export function SignalsDrawer({
                   )}
 
                   <div className="text-[10px] text-[var(--text-secondary)] leading-snug">
-                    {s.reason}
+                    {s.reasonsDetail && s.reasonsDetail.length > 0 ? (
+                      <div className="flex flex-wrap gap-x-2 gap-y-0.5 font-mono-tabular">
+                        {s.reasonsDetail.map((rd, idx) => (
+                          <span
+                            key={`${rd.strategy}_${idx}`}
+                            title={rd.reason}
+                            className="whitespace-nowrap"
+                          >
+                            {rd.displayName}{' '}
+                            <strong
+                              style={{
+                                color: s.direction === 'buy' ? 'var(--positive)' : 'var(--negative)',
+                              }}
+                            >
+                              +{rd.score}
+                            </strong>
+                          </span>
+                        ))}
+                      </div>
+                    ) : (
+                      s.reason
+                    )}
                   </div>
+
+                  {((s.tags && s.tags.length > 0) || s.note) && editingId !== s.id && (
+                    <div className="space-y-0.5 text-[10px] border-t border-[var(--border)]/60 pt-1.5">
+                      {s.tags && s.tags.length > 0 && (
+                        <div className="flex flex-wrap gap-x-2 gap-y-0.5 font-mono-tabular text-[var(--primary)]">
+                          {s.tags.map((t) => (
+                            <span key={t}>#{t}</span>
+                          ))}
+                        </div>
+                      )}
+                      {s.note && (
+                        <div className="text-[var(--text-main)] italic leading-snug">
+                          {s.note}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {editingId === s.id && onUpdateAnnotation && (
+                    <div
+                      onClick={(e) => e.stopPropagation()}
+                      className="space-y-2 p-2 rounded border border-[var(--border-strong)] bg-[var(--input-bg)]"
+                    >
+                      <div className="flex flex-wrap gap-1">
+                        {SIGNAL_PRESET_TAGS.map((tag) => {
+                          const active = draftTags.includes(tag);
+                          return (
+                            <button
+                              key={tag}
+                              type="button"
+                              onClick={() => toggleDraftTag(tag)}
+                              className={`px-1.5 py-0.5 text-[9px] font-mono-tabular rounded border cursor-pointer transition-colors ${
+                                active
+                                  ? 'border-[var(--primary)] bg-[var(--primary-soft)] text-[var(--primary)]'
+                                  : 'border-[var(--border)] text-[var(--text-secondary)] hover:text-[var(--text-main)]'
+                              }`}
+                            >
+                              #{tag}
+                            </button>
+                          );
+                        })}
+                        {draftTags
+                          .filter((t) => !(SIGNAL_PRESET_TAGS as readonly string[]).includes(t))
+                          .map((tag) => (
+                            <button
+                              key={tag}
+                              type="button"
+                              onClick={() => toggleDraftTag(tag)}
+                              className="px-1.5 py-0.5 text-[9px] font-mono-tabular rounded border border-[var(--primary)] bg-[var(--primary-soft)] text-[var(--primary)] cursor-pointer"
+                              title="Etiketi kaldır"
+                            >
+                              #{tag} ×
+                            </button>
+                          ))}
+                      </div>
+                      <div className="flex gap-1">
+                        <input
+                          type="text"
+                          value={customTag}
+                          onChange={(e) => setCustomTag(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              addCustomDraftTag();
+                            }
+                          }}
+                          placeholder="Özel etiket (Enter)"
+                          className="flex-1 min-w-0 h-6 px-2 text-[10px] font-mono-tabular rounded border border-[var(--border)] bg-[var(--panel-bg)] text-[var(--text-main)] focus:outline-none focus:border-[var(--primary)]"
+                        />
+                        <button
+                          type="button"
+                          onClick={addCustomDraftTag}
+                          className="h-6 px-2 text-[10px] rounded border border-[var(--border)] text-[var(--text-secondary)] hover:text-[var(--text-main)] cursor-pointer"
+                        >
+                          Ekle
+                        </button>
+                      </div>
+                      <input
+                        type="text"
+                        value={draftNote}
+                        onChange={(e) => setDraftNote(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            saveEdit(s.id);
+                          }
+                        }}
+                        placeholder="Not (ör: CPI haberi, likidite süpürmesi)"
+                        maxLength={240}
+                        className="w-full h-7 px-2 text-[10px] rounded border border-[var(--border)] bg-[var(--panel-bg)] text-[var(--text-main)] focus:outline-none focus:border-[var(--primary)]"
+                      />
+                      <div className="flex justify-end gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setEditingId(null)}
+                          className="px-2 py-0.5 text-[10px] rounded border border-[var(--border)] text-[var(--text-secondary)] hover:text-[var(--text-main)] cursor-pointer"
+                        >
+                          İptal
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => saveEdit(s.id)}
+                          className="px-2 py-0.5 text-[10px] font-semibold rounded border border-[var(--primary)] bg-[var(--primary-soft)] text-[var(--primary)] hover:bg-[var(--primary)] hover:text-white cursor-pointer"
+                        >
+                          Kaydet
+                        </button>
+                      </div>
+                    </div>
+                  )}
 
                   <div className="flex items-center justify-between pt-1 border-t border-[var(--border)] text-[10px] font-mono-tabular">
                     <span className="text-[var(--text-muted)]">

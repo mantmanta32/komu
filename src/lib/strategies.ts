@@ -1176,10 +1176,6 @@ export class ConfluenceEngine {
       if (this.lastSignalDirection === 'sell' && now - this.lastSignalTimeByDirection.sell < oppDirCd) {
         return { triggered: false };
       }
-      this.lastSignalTime = now;
-      this.lastSignalDirection = 'buy';
-      this.lastSignalTimeByDirection.buy = now;
-      this.proposals = [];
       return { triggered: true, direction: 'buy', proposals: buyProposals };
     }
 
@@ -1188,14 +1184,17 @@ export class ConfluenceEngine {
       if (this.lastSignalDirection === 'buy' && now - this.lastSignalTimeByDirection.buy < oppDirCd) {
         return { triggered: false };
       }
-      this.lastSignalTime = now;
-      this.lastSignalDirection = 'sell';
-      this.lastSignalTimeByDirection.sell = now;
-      this.proposals = [];
       return { triggered: true, direction: 'sell', proposals: sellProposals };
     }
 
     return { triggered: false };
+  }
+
+  public commit(direction: SignalDirection, now = Date.now()): void {
+    this.lastSignalTime = now;
+    this.lastSignalDirection = direction;
+    this.lastSignalTimeByDirection[direction] = now;
+    this.proposals = [];
   }
 
   public getState(settings: TradingSettings): ConfluenceState {

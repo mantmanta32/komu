@@ -14,7 +14,7 @@ interface TrackedWall {
 
 /**
  * Real-data Order Book Spoof Detector
- * Tracks large BTC-notional walls across @depth20@100ms snapshots and reconciles
+ * Tracks large BTC-notional walls across synchronized @depth@100ms order book snapshots (top 80 levels) and reconciles
  * sudden disappearances against actual executed @trade volume at the same price level.
  * If >=65% of a wall vanishes within 15s while <=25% was actually filled by trades,
  * it is flagged as a pulled/cancelled spoof wall.
@@ -77,7 +77,8 @@ export class SpoofDetector {
     livePrice: number
   ): SpoofEvent[] {
     const now = orderBook.timestamp || Date.now();
-    const { bids, asks } = orderBook;
+    const bids = orderBook.bids.length > 80 ? orderBook.bids.slice(0, 80) : orderBook.bids;
+    const asks = orderBook.asks.length > 80 ? orderBook.asks.slice(0, 80) : orderBook.asks;
     if (bids.length === 0 || asks.length === 0) return [];
 
     const bestBid = bids[0][0];
@@ -126,7 +127,7 @@ export class SpoofDetector {
       detected
     );
 
-    // Register / refresh large walls in current top-20 snapshot
+    // Register / refresh large walls in nearest 80 levels
     this.trackSideWalls('bid', bids, this.trackedBids, minWallNotionalUsd, refPrice, now);
     this.trackSideWalls('ask', asks, this.trackedAsks, minWallNotionalUsd, refPrice, now);
 
@@ -218,7 +219,7 @@ export class SpoofDetector {
 
       if (pullRatio >= this.pullRatioThreshold) {
         const fillRatio = removedQty > 0 ? Math.min(1, wall.executedQty / removedQty) : 0;
-        const closeEnough = wall.minDistPct <= 0.45;
+        const closeEnough = wall.minDistPct <= 0.85;
         const cooldownOk = now - this.lastAlertTsBySide[side] >= this.sideCooldownMs;
 
         if (

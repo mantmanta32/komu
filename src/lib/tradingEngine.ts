@@ -24,6 +24,8 @@ import type {
 import { audioEngine } from './audioEngine';
 import {
   buildCombinedStreamUrl,
+  buildMultiTickerStreamUrl,
+  fetchDepthSnapshot,
   fetchFundingRateHistory,
   fetchFuturesDerivatives,
   fetchInitialMarketData,
@@ -45,6 +47,7 @@ import { ALL_STRATEGY_KEYS, STRATEGY_METADATA } from './strategyMeta';
 import { storageDb, type StorageStats } from './storageDb';
 import { SpoofDetector } from './spoofDetector';
 import { AnomalyScanner } from './anomalyScanner';
+import { OrderBookManager } from './orderBookManager';
 
 const STORAGE_SETTINGS = 'utc_settings';
 const STORAGE_SIGNALS = 'utc_signals';
@@ -160,6 +163,8 @@ export class TradingEngine {
     btcPrice: 0,
   };
   private orderBook: OrderBook = { bids: [], asks: [], lastUpdateId: null, timestamp: 0 };
+  private orderBookManager = new OrderBookManager(500);
+  private depthSyncGeneration = 0;
   private prevOrderBook: OrderBook | null = null;
   private spreadHistoryBps: number[] = [];
   private microstructure: OrderBookMicrostructure | null = null;
@@ -190,6 +195,15 @@ export class TradingEngine {
   private wsConnectedOnce = false;
   private reconnectAttempts = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+
+  private symbolPrices: Record<string, number> = {};
+  private watcherWs: WebSocket | null = null;
+  private watcherKey = '';
+  private watcherFeed: FeedSource = 'FUTURES';
+  private watcherConnectedOnce = false;
+  private watcherReconnectAttempts = 0;
+  private watcherReconnectTimer: ReturnType<typeof setTimeout> | null = null;
+
   private uiEmitTimer: ReturnType<typeof setInterval> | null = null;
   private analysisTimer: ReturnType<typeof setInterval> | null = null;
   private derivativesTimer: ReturnType<typeof setInterval> | null = null;
@@ -265,6 +279,9 @@ export class TradingEngine {
         if (this.candles.length > 0) {
           this.recalculateIndicators();
         }
+        if (this.isRunning) {
+          this.syncBackgroundTickerWatcher();
+        }
         this.emitNow();
       }
     } catch {
@@ -332,6 +349,7 @@ export class TradingEngine {
       currentSymbol: this.currentSymbol,
       currentTimeframe: this.currentTimeframe,
       marketData: { ...this.marketData },
+      symbolPrices: { ...this.symbolPrices },
       orderBook: this.orderBook,
       microstructure: this.microstructure,
       recentSpoofs: this.spoofDetector.getRecentEvents(45_000),
@@ -421,12 +439,16 @@ export class TradingEngine {
             : undefined,
       };
 
+      if (this.marketData.price > 0) {
+        this.symbolPrices[this.currentSymbol.toUpperCase()] = this.marketData.price;
+      }
       this.recalculateIndicators();
       if (this.onCandlesReplace) {
         this.onCandlesReplace(this.candles, this.indicators);
       }
 
       this.connectWebSocket();
+      this.syncBackgroundTickerWatcher();
 
       if (this.uiEmitTimer) clearInterval(this.uiEmitTimer);
       this.uiEmitTimer = setInterval(() => {
@@ -460,7 +482,10 @@ export class TradingEngine {
   public stop(): void {
     if (!this.isRunning && this.connectionStatus === 'offline') return;
     this.isRunning = false;
+    this.depthSyncGeneration++;
+    this.orderBookManager.reset(this.feedSource);
     this.disconnectWebSocket();
+    this.disconnectWatcherWebSocket();
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
@@ -521,6 +546,8 @@ export class TradingEngine {
     this.candles = [];
     this.indicators = emptyIndicators();
     this.orderBook = { bids: [], asks: [], lastUpdateId: null, timestamp: 0 };
+    this.depthSyncGeneration++;
+    this.orderBookManager.reset(this.feedSource);
     this.prevOrderBook = null;
     this.microstructure = null;
     this.smoothedOfi = 0;
@@ -557,6 +584,8 @@ export class TradingEngine {
     if (!this.isRunning) return;
 
     this.wsConnectedOnce = false;
+    this.depthSyncGeneration++;
+    this.orderBookManager.reset(this.feedSource);
     const url = buildCombinedStreamUrl(this.currentSymbol, this.currentTimeframe, this.feedSource);
     const ws = new WebSocket(url);
     this.ws = ws;
@@ -566,6 +595,7 @@ export class TradingEngine {
       this.reconnectAttempts = 0;
       this.connectionStatus = 'online';
       this.connectionMessage = `BAĞLI (${this.currentSymbol} · ${this.feedSource})`;
+      void this.syncDepthSnapshot();
       this.emitNow();
     };
 
@@ -593,6 +623,7 @@ export class TradingEngine {
         this.reconnectAttempts = 1;
         this.notify('WebSocket Spot akışına geçildi', 'warning', 'Futures stream yanıt vermedi');
         this.connectWebSocket();
+        this.syncBackgroundTickerWatcher();
         return;
       }
 
@@ -621,6 +652,238 @@ export class TradingEngine {
       }
       this.ws = null;
     }
+  }
+
+  private syncBackgroundTickerWatcher(): void {
+    if (!this.isRunning) {
+      this.disconnectWatcherWebSocket();
+      return;
+    }
+    const activeSet = new Set<string>();
+    const currentUpper = this.currentSymbol.toUpperCase();
+    for (const s of this.signals) {
+      if (s.status === 'active' && s.symbol) {
+        const sym = s.symbol.toUpperCase();
+        if (sym !== currentUpper) activeSet.add(sym);
+      }
+    }
+    const bgSymbols = Array.from(activeSet).sort();
+    if (bgSymbols.length === 0) {
+      this.disconnectWatcherWebSocket();
+      return;
+    }
+    const desiredKey = `${this.feedSource}:${bgSymbols.join(',')}`;
+    if (
+      this.watcherWs &&
+      this.watcherKey === desiredKey &&
+      (this.watcherWs.readyState === WebSocket.OPEN ||
+        this.watcherWs.readyState === WebSocket.CONNECTING)
+    ) {
+      return;
+    }
+    this.watcherFeed = this.feedSource;
+    this.watcherReconnectAttempts = 0;
+    this.connectWatcherWebSocket(bgSymbols, this.watcherFeed);
+  }
+
+  private connectWatcherWebSocket(symbols: string[], feed: FeedSource): void {
+    this.disconnectWatcherWebSocket();
+    if (!this.isRunning || symbols.length === 0) return;
+
+    const key = `${feed}:${symbols.join(',')}`;
+    this.watcherKey = key;
+    this.watcherFeed = feed;
+    this.watcherConnectedOnce = false;
+
+    const url = buildMultiTickerStreamUrl(symbols, feed);
+    const ws = new WebSocket(url);
+    this.watcherWs = ws;
+
+    ws.onopen = () => {
+      if (this.watcherWs !== ws) return;
+      this.watcherConnectedOnce = true;
+      this.watcherReconnectAttempts = 0;
+    };
+
+    ws.onmessage = (event) => {
+      if (this.watcherWs !== ws) return;
+      try {
+        const payload = JSON.parse(event.data as string) as {
+          stream?: string;
+          data?: Record<string, unknown>;
+        };
+        if (!payload.stream || !payload.data) return;
+        const [symLower, type] = payload.stream.split('@');
+        if (type !== 'ticker' || !symLower) return;
+        const price = parseFloat(String(payload.data.c ?? '0'));
+        if (!Number.isFinite(price) || price <= 0) return;
+
+        const symUpper = symLower.toUpperCase();
+        if (symUpper === this.currentSymbol.toUpperCase()) return;
+        if (symUpper === 'BTCUSDT') {
+          this.marketData.btcPrice = price;
+        }
+        this.checkAutoCloseSignals(price, symUpper);
+        this.dirty = true;
+      } catch {
+        // Ignore malformed frame
+      }
+    };
+
+    ws.onerror = () => {
+      // Handled by onclose retry/failover
+    };
+
+    ws.onclose = () => {
+      if (this.watcherWs !== ws || !this.isRunning) return;
+
+      if (
+        !this.watcherConnectedOnce &&
+        this.watcherFeed === 'FUTURES' &&
+        this.watcherReconnectAttempts === 0
+      ) {
+        this.watcherReconnectAttempts = 1;
+        this.connectWatcherWebSocket(symbols, 'SPOT');
+        return;
+      }
+
+      this.watcherReconnectAttempts++;
+      const delayMs = Math.min(30_000, 2500 * Math.pow(1.6, this.watcherReconnectAttempts - 1));
+      this.watcherReconnectTimer = setTimeout(() => {
+        if (this.isRunning && this.watcherKey === key) {
+          this.connectWatcherWebSocket(symbols, this.watcherFeed);
+        }
+      }, delayMs);
+    };
+  }
+
+  private disconnectWatcherWebSocket(): void {
+    if (this.watcherReconnectTimer) {
+      clearTimeout(this.watcherReconnectTimer);
+      this.watcherReconnectTimer = null;
+    }
+    this.watcherKey = '';
+    if (this.watcherWs) {
+      this.watcherWs.onopen = null;
+      this.watcherWs.onmessage = null;
+      this.watcherWs.onerror = null;
+      this.watcherWs.onclose = null;
+      try {
+        this.watcherWs.close(1000, 'watcher stop');
+      } catch {
+        // ignore
+      }
+      this.watcherWs = null;
+    }
+  }
+
+  private async syncDepthSnapshot(): Promise<void> {
+    if (!this.isRunning) return;
+    const gen = this.depthSyncGeneration;
+    const sym = this.currentSymbol;
+    const feed = this.feedSource;
+    this.orderBookManager.beginSnapshot();
+    try {
+      const snap = await fetchDepthSnapshot(sym, feed, 500);
+      if (!this.isRunning || gen !== this.depthSyncGeneration || feed !== this.feedSource) {
+        return;
+      }
+      const book = this.orderBookManager.applySnapshot(snap);
+      if (book) {
+        this.applySynchronizedOrderBook(book);
+      }
+    } catch {
+      if (gen === this.depthSyncGeneration) {
+        this.orderBookManager.failSnapshot();
+      }
+    }
+  }
+
+  private applySynchronizedOrderBook(book: OrderBook): void {
+    this.prevOrderBook = this.orderBook;
+    this.orderBook = book;
+
+    const ms = computeOrderBookMicrostructure(
+      this.orderBook,
+      this.prevOrderBook,
+      this.spreadHistoryBps,
+      this.settings.params.wallBtc,
+      this.marketData.btcPrice,
+      this.marketData.price
+    );
+    if (ms) {
+      // EMA smooth noisy 100ms depth snapshots so OFI & Imbalance don't peg at ±1.00
+      const alpha = 0.2;
+      this.smoothedOfi = this.smoothedOfi * (1 - alpha) + ms.ofiNormalized * alpha;
+      this.smoothedImb = this.smoothedImb * (1 - alpha) + ms.weightedImbalance * alpha;
+      ms.ofiNormalized = this.smoothedOfi;
+      ms.weightedImbalance = this.smoothedImb;
+    }
+    this.microstructure = ms;
+
+    if (ms) {
+      this.spreadHistoryBps.push(ms.spreadBps);
+      if (this.spreadHistoryBps.length > 180) this.spreadHistoryBps.shift();
+
+      // Sample time-series heatmap snapshot every ~400ms (nearest 60 levels + all detected deep walls)
+      if (this.lastUpdateTs - this.lastHeatmapSampleTs >= 400) {
+        this.lastHeatmapSampleTs = this.lastUpdateTs;
+        const heatBids = book.bids.slice(0, 60);
+        const heatAsks = book.asks.slice(0, 60);
+        const bidLow = heatBids.length > 0 ? heatBids[heatBids.length - 1][0] : 0;
+        const askHigh = heatAsks.length > 0 ? heatAsks[heatAsks.length - 1][0] : Infinity;
+        for (const w of ms.walls) {
+          if (w.side === 'bid' && w.price < bidLow) heatBids.push([w.price, w.quantity]);
+          if (w.side === 'ask' && w.price > askHigh) heatAsks.push([w.price, w.quantity]);
+        }
+
+        this.heatmapHistory.push({
+          timestamp: this.lastUpdateTs,
+          midPrice: ms.midPrice,
+          bids: heatBids,
+          asks: heatAsks,
+          walls: ms.walls,
+        });
+        if (this.heatmapHistory.length > MAX_HEATMAP_SNAPSHOTS) {
+          this.heatmapHistory.shift();
+        }
+      }
+    }
+
+    // Real-data Spoof Detector (reconciles vanished walls against actual @trade fills)
+    if (this.settings.spoofDetectorEnabled) {
+      const spoofs = this.spoofDetector.processOrderBook(
+        this.currentSymbol,
+        this.orderBook,
+        this.settings.params.wallBtc,
+        this.marketData.btcPrice,
+        this.marketData.price
+      );
+      for (const sp of spoofs) {
+        const sideLabel = sp.side === 'bid' ? 'ALIŞ' : 'SATIŞ';
+        const dirLabel = sp.expectedDirection === 'down' ? 'Baskı ↓' : 'Squeeze ↑';
+        const notionalK = Math.round(sp.pulledNotionalUsd / 1000);
+        const fillPct = Math.round(sp.fillRatio * 100);
+        this.notify(
+          `SPOOF · ${sideLabel} DUVARI ÇEKİLDİ · ${sp.symbol}`,
+          'warning',
+          `$${notionalK}K @ ${formatPrice(sp.price)} · %${fillPct} doldu (${(sp.lifetimeMs / 1000).toFixed(1)}s) · ${dirLabel}`
+        );
+        this.dirty = true;
+      }
+    }
+
+    if (this.onDepthUpdate) {
+      this.onDepthUpdate(this.orderBook, ms, this.heatmapHistory);
+    }
+
+    const ctx = this.buildStrategyContext();
+    for (const key of ALL_STRATEGY_KEYS) {
+      if (this.settings.activeStrategies[key]) {
+        this.strategies[key].analyzeOrderBook(ctx);
+      }
+    }
+    this.dirty = true;
   }
 
   private async refreshDerivatives(): Promise<void> {
@@ -675,6 +938,7 @@ export class TradingEngine {
       const price = parseFloat(String(data.c ?? '0'));
       if (symLower === 'btcusdt' && price > 0) {
         this.marketData.btcPrice = price;
+        this.symbolPrices['BTCUSDT'] = price;
       }
       if (symLower === this.currentSymbol.toLowerCase() && price > 0) {
         this.marketData.prevPrice = this.marketData.price || price;
@@ -686,7 +950,7 @@ export class TradingEngine {
         if (this.marketData.openInterest) {
           this.marketData.openInterestUsd = this.marketData.openInterest * price;
         }
-        this.checkAutoCloseSignals(price);
+        this.checkAutoCloseSignals(price, this.currentSymbol);
         this.dirty = true;
       }
       return;
@@ -697,89 +961,34 @@ export class TradingEngine {
       const rawAsks = (data.a ?? data.asks) as [string, string][] | undefined;
       if (!Array.isArray(rawBids) || !Array.isArray(rawAsks)) return;
 
-      this.prevOrderBook = this.orderBook;
+      const hasDiffIds = data.U !== undefined && data.u !== undefined;
+      if (hasDiffIds) {
+        const res = this.orderBookManager.processDiff({
+          firstUpdateId: Number(data.U),
+          finalUpdateId: Number(data.u),
+          prevFinalUpdateId: data.pu !== undefined ? Number(data.pu) : undefined,
+          bids: rawBids,
+          asks: rawAsks,
+          timestamp: this.lastUpdateTs,
+        });
+        if (res.needsResync) {
+          void this.syncDepthSnapshot();
+        }
+        if (res.book) {
+          this.applySynchronizedOrderBook(res.book);
+        }
+        return;
+      }
+
+      // Fallback for partial snapshot frames
       const bids: [number, number][] = rawBids.map(([p, q]) => [parseFloat(p), parseFloat(q)]);
       const asks: [number, number][] = rawAsks.map(([p, q]) => [parseFloat(p), parseFloat(q)]);
-
-      this.orderBook = {
+      this.applySynchronizedOrderBook({
         bids,
         asks,
         lastUpdateId: Number(data.u ?? data.lastUpdateId ?? 0) || null,
         timestamp: this.lastUpdateTs,
-      };
-
-      const ms = computeOrderBookMicrostructure(
-        this.orderBook,
-        this.prevOrderBook,
-        this.spreadHistoryBps,
-        this.settings.params.wallBtc,
-        this.marketData.btcPrice,
-        this.marketData.price
-      );
-      if (ms) {
-        // EMA smooth noisy 100ms depth snapshots so OFI & Imbalance don't peg at ±1.00
-        const alpha = 0.2;
-        this.smoothedOfi = this.smoothedOfi * (1 - alpha) + ms.ofiNormalized * alpha;
-        this.smoothedImb = this.smoothedImb * (1 - alpha) + ms.weightedImbalance * alpha;
-        ms.ofiNormalized = this.smoothedOfi;
-        ms.weightedImbalance = this.smoothedImb;
-      }
-      this.microstructure = ms;
-
-      if (ms) {
-        this.spreadHistoryBps.push(ms.spreadBps);
-        if (this.spreadHistoryBps.length > 180) this.spreadHistoryBps.shift();
-
-        // Sample time-series heatmap snapshot every ~400ms for smooth rolling history
-        if (this.lastUpdateTs - this.lastHeatmapSampleTs >= 400) {
-          this.lastHeatmapSampleTs = this.lastUpdateTs;
-          this.heatmapHistory.push({
-            timestamp: this.lastUpdateTs,
-            midPrice: ms.midPrice,
-            bids: bids.slice(0, 20),
-            asks: asks.slice(0, 20),
-            walls: ms.walls,
-          });
-          if (this.heatmapHistory.length > MAX_HEATMAP_SNAPSHOTS) {
-            this.heatmapHistory.shift();
-          }
-        }
-      }
-
-      // Real-data Spoof Detector (reconciles vanished walls against actual @trade fills)
-      if (this.settings.spoofDetectorEnabled) {
-        const spoofs = this.spoofDetector.processOrderBook(
-          this.currentSymbol,
-          this.orderBook,
-          this.settings.params.wallBtc,
-          this.marketData.btcPrice,
-          this.marketData.price
-        );
-        for (const sp of spoofs) {
-          const sideLabel = sp.side === 'bid' ? 'ALIŞ' : 'SATIŞ';
-          const dirLabel = sp.expectedDirection === 'down' ? 'Baskı ↓' : 'Squeeze ↑';
-          const notionalK = Math.round(sp.pulledNotionalUsd / 1000);
-          const fillPct = Math.round(sp.fillRatio * 100);
-          this.notify(
-            `SPOOF · ${sideLabel} DUVARI ÇEKİLDİ · ${sp.symbol}`,
-            'warning',
-            `$${notionalK}K @ ${formatPrice(sp.price)} · %${fillPct} doldu (${(sp.lifetimeMs / 1000).toFixed(1)}s) · ${dirLabel}`
-          );
-          this.dirty = true;
-        }
-      }
-
-      if (this.onDepthUpdate) {
-        this.onDepthUpdate(this.orderBook, ms, this.heatmapHistory);
-      }
-
-      const ctx = this.buildStrategyContext();
-      for (const key of ALL_STRATEGY_KEYS) {
-        if (this.settings.activeStrategies[key]) {
-          this.strategies[key].analyzeOrderBook(ctx);
-        }
-      }
-      this.dirty = true;
+      });
       return;
     }
 
@@ -838,7 +1047,7 @@ export class TradingEngine {
       if (isClosed || this.lastTradeTs <= eventTime) {
         this.marketData.prevPrice = this.marketData.price || candle.close;
         this.marketData.price = candle.close;
-        this.checkAutoCloseSignals(candle.close);
+        this.checkAutoCloseSignals(candle.close, this.currentSymbol);
       }
       this.dirty = true;
       return;
@@ -912,7 +1121,7 @@ export class TradingEngine {
       }
 
       // Check TP/SL immediately on exact trade print
-      this.checkAutoCloseSignals(price);
+      this.checkAutoCloseSignals(price, this.currentSymbol);
 
       this.cvdSession += isBuyerMaker ? -qty : qty;
       this.tradesWindow.push(trade);
@@ -1051,9 +1260,9 @@ export class TradingEngine {
     };
   }
 
-  private fireSignal(direction: 'buy' | 'sell', proposals: StrategyProposal[]): void {
+  private fireSignal(direction: 'buy' | 'sell', proposals: StrategyProposal[]): boolean {
     const price = this.marketData.price;
-    if (!price || price <= 0) return;
+    if (!price || price <= 0) return false;
     const totalScore = proposals.reduce((sum, p) => sum + p.score, 0);
     const atr = this.indicators.atrLast;
 
@@ -1064,7 +1273,7 @@ export class TradingEngine {
       const isCounterTrend =
         (direction === 'buy' && stDir === -1) || (direction === 'sell' && stDir === 1);
       if (adx >= 28 && isCounterTrend && totalScore < this.settings.confluenceThreshold + 2) {
-        return;
+        return false;
       }
     }
 
@@ -1074,14 +1283,14 @@ export class TradingEngine {
     );
     const maxActive = Math.max(1, this.settings.params.maxActivePerDirection || 1);
     if (sameDirActive.length >= maxActive) {
-      return;
+      return false;
     }
     const minDistAtr = this.settings.params.minSignalDistanceAtr ?? 0.8;
     if (minDistAtr > 0 && atr && atr > 0) {
       const tooClose = sameDirActive.some(
         (s) => Math.abs(price - s.price) < atr * minDistAtr
       );
-      if (tooClose) return;
+      if (tooClose) return false;
     }
 
     const now = Date.now();
@@ -1093,7 +1302,10 @@ export class TradingEngine {
       const alreadyPending = this.pendingSignals.some(
         (p) => p.symbol === this.currentSymbol && p.direction === direction && p.candleTime === candleTime
       );
-      if (alreadyPending) return;
+      if (alreadyPending) return false;
+
+      // Signal accepted into confirmation queue — consume cooldown & clear proposals before emitting snapshot
+      this.confluenceEngine.commit(direction, now);
 
       const pending: PendingSignal = {
         id: `pend_${now}_${Math.random().toString(36).slice(2, 6)}`,
@@ -1116,10 +1328,13 @@ export class TradingEngine {
         `Skor: ${totalScore} · Mum kapanışı bekleniyor (${formatPrice(price)})`
       );
       this.emitNow();
-      return;
+      return true;
     }
 
+    // Signal accepted immediately — consume cooldown & clear proposals before emitting snapshot
+    this.confluenceEngine.commit(direction, now);
     this.commitSignal(direction, proposals, price, candleTime, totalScore);
+    return true;
   }
 
   private evaluatePendingSignalsOnClose(closedCandle: Candle): void {
@@ -1227,6 +1442,7 @@ export class TradingEngine {
     if (this.signals.length > MAX_SIGNALS) this.signals.pop();
     this.persistSignal(signal);
     this.stats = computePerformanceStats(this.signals);
+    this.syncBackgroundTickerWatcher();
 
     const isWarTrigger = totalScore >= 8;
     this.lastFlash = { type: isWarTrigger ? 'war' : direction, ts: now };
@@ -1254,14 +1470,21 @@ export class TradingEngine {
     }
   }
 
-  private checkAutoCloseSignals(livePrice: number): void {
-    if (!livePrice || livePrice <= 0 || this.signals.length === 0) return;
+  private checkAutoCloseSignals(
+    livePrice: number,
+    targetSymbol: string = this.currentSymbol
+  ): void {
+    if (!livePrice || livePrice <= 0) return;
+    const sym = targetSymbol.toUpperCase();
+    this.symbolPrices[sym] = livePrice;
+    if (this.signals.length === 0) return;
     const changedSignals: TradingSignal[] = [];
     const bt = this.settings.breakevenTrailing;
     let shouldEmitOnly = false;
+    let anyClosed = false;
 
     for (const s of this.signals) {
-      if (s.status !== 'active' || s.symbol !== this.currentSymbol) continue;
+      if (s.status !== 'active' || s.symbol.toUpperCase() !== sym) continue;
 
       const initialSl = s.initialSl ?? s.sl;
       const initialRisk =
@@ -1345,17 +1568,21 @@ export class TradingEngine {
         if (livePrice >= s.tp) {
           this.finalizeSignal(s, 'tp', livePrice);
           changedSignals.push(s);
+          anyClosed = true;
         } else if (livePrice <= s.sl) {
           this.finalizeStopExit(s, livePrice);
           changedSignals.push(s);
+          anyClosed = true;
         }
       } else {
         if (livePrice <= s.tp) {
           this.finalizeSignal(s, 'tp', livePrice);
           changedSignals.push(s);
+          anyClosed = true;
         } else if (livePrice >= s.sl) {
           this.finalizeStopExit(s, livePrice);
           changedSignals.push(s);
+          anyClosed = true;
         }
       }
     }
@@ -1371,6 +1598,9 @@ export class TradingEngine {
       this.stats = computePerformanceStats(this.signals);
       if (this.stats.closed > prevClosed) {
         this.checkCusumDriftAlert(prevDriftEvents);
+      }
+      if (anyClosed) {
+        this.syncBackgroundTickerWatcher();
       }
       this.emitNow();
     } else if (shouldEmitOnly) {
@@ -1478,19 +1708,46 @@ export class TradingEngine {
   public manualMarkSignal(signalId: string, status: SignalStatus): void {
     const sig = this.signals.find((s) => s.id === signalId);
     if (!sig || sig.status !== 'active') return;
+    const liveForSym =
+      sig.symbol.toUpperCase() === this.currentSymbol.toUpperCase() && this.marketData.price > 0
+        ? this.marketData.price
+        : this.symbolPrices[sig.symbol.toUpperCase()];
     const exitPrice =
       status === 'tp'
         ? sig.tp
         : status === 'sl'
           ? sig.sl
-          : this.marketData.price > 0 && sig.symbol === this.currentSymbol
-            ? this.marketData.price
+          : liveForSym && liveForSym > 0
+            ? liveForSym
             : sig.price;
     this.finalizeSignal(sig, status, exitPrice);
     this.persistSignal(sig);
     const prevDriftEvents = this.stats.cusum.driftEvents;
     this.stats = computePerformanceStats(this.signals);
     this.checkCusumDriftAlert(prevDriftEvents);
+    this.syncBackgroundTickerWatcher();
+    this.emitNow();
+  }
+
+  public updateSignalAnnotation(signalId: string, note: string, tags: string[]): void {
+    const sig = this.signals.find((s) => s.id === signalId);
+    if (!sig) return;
+
+    const cleanNote = note.trim().slice(0, 240);
+    const seen = new Set<string>();
+    const cleanTags: string[] = [];
+    for (const raw of tags) {
+      const t = raw.trim().toLowerCase().slice(0, 24);
+      if (!t || seen.has(t)) continue;
+      seen.add(t);
+      cleanTags.push(t);
+      if (cleanTags.length >= 6) break;
+    }
+
+    sig.note = cleanNote || undefined;
+    sig.tags = cleanTags.length > 0 ? cleanTags : undefined;
+    this.persistSignal(sig);
+    this.stats = computePerformanceStats(this.signals);
     this.emitNow();
   }
 
@@ -1499,6 +1756,7 @@ export class TradingEngine {
     localStorage.removeItem(STORAGE_SIGNALS);
     void storageDb.clearSignals();
     this.stats = computePerformanceStats([]);
+    this.syncBackgroundTickerWatcher();
     this.notify('Tüm sinyal geçmişi silindi', 'info');
     this.emitNow();
   }
@@ -1551,6 +1809,7 @@ export class TradingEngine {
     audioEngine.setEnabled(this.settings.soundEnabled);
     this.signals = [];
     this.pendingSignals = [];
+    this.symbolPrices = {};
     this.confirmationStats = { confirmed: 0, rejected: 0 };
     this.stats = computePerformanceStats([]);
     this.confluenceEngine.reset();

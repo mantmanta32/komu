@@ -9,6 +9,7 @@ import type {
   StrategyAttribution,
   StrategyKey,
   SuperTrendPoint,
+  TagAttribution,
   TradingSignal,
   VolumeProfileBin,
   VolumeProfileResult,
@@ -767,12 +768,14 @@ export function computeOrderBookMicrostructure(
       ofi += weight * (eB - eA);
     }
   }
-  // Normalize OFI smoothly across full 20-level average depth with tanh compression
-  const fullAvgDepth = (bidVolTotal + askVolTotal) / 2;
-  const ofiScale = Math.max(fullAvgDepth * 0.45, 1e-6);
+  // Normalize top-5 OFI against top-20 average depth so deep 500-level books don't flatten OFI to ~0
+  const top20Bids = orderBook.bids.slice(0, 20).reduce((s, [, q]) => s + q, 0);
+  const top20Asks = orderBook.asks.slice(0, 20).reduce((s, [, q]) => s + q, 0);
+  const top20AvgDepth = (top20Bids + top20Asks) / 2;
+  const ofiScale = Math.max(top20AvgDepth * 0.45, 1e-6);
   const ofiNormalized = Math.tanh(ofi / ofiScale);
 
-  // Dynamic Whale Walls based on real BTC notional price
+  // Dynamic Whale Walls across FULL synchronized depth based on real BTC notional price
   const refPrice = currentPrice > 0 ? currentPrice : midPrice;
   const effectiveBtcPrice = btcPrice > 0 ? btcPrice : refPrice;
   const wallNotionalUsd = Math.max(10_000, wallBtc * effectiveBtcPrice);
@@ -802,11 +805,13 @@ export function computeOrderBookMicrostructure(
       });
     }
   }
+  walls.sort((a, b) => Math.abs(a.distancePct) - Math.abs(b.distancePct));
 
-  // Liquidity gaps between consecutive book levels
+  // Liquidity gaps across nearest 100 levels per side (5x deeper than top-20 without tail noise)
   const gaps: LiquidityGap[] = [];
   const gapThresholdPct = 0.08;
-  for (let i = 0; i < orderBook.asks.length - 1; i++) {
+  const askGapLimit = Math.min(100, orderBook.asks.length - 1);
+  for (let i = 0; i < askGapLimit; i++) {
     const p1 = orderBook.asks[i][0];
     const p2 = orderBook.asks[i + 1][0];
     const gPct = ((p2 - p1) / p1) * 100;
@@ -814,7 +819,8 @@ export function computeOrderBookMicrostructure(
       gaps.push({ side: 'ask', fromPrice: p1, toPrice: p2, gapPct: gPct });
     }
   }
-  for (let i = 0; i < orderBook.bids.length - 1; i++) {
+  const bidGapLimit = Math.min(100, orderBook.bids.length - 1);
+  for (let i = 0; i < bidGapLimit; i++) {
     const p1 = orderBook.bids[i][0];
     const p2 = orderBook.bids[i + 1][0];
     const gPct = ((p1 - p2) / p1) * 100;
@@ -838,6 +844,7 @@ export function computeOrderBookMicrostructure(
     top5Ratio,
     ofi,
     ofiNormalized,
+    depthLevels: Math.min(orderBook.bids.length, orderBook.asks.length),
     walls,
     gaps,
   };
@@ -863,6 +870,7 @@ export function computePerformanceStats(signals: TradingSignal[]): PerformanceSt
   let winRCount = 0;
   let lossRSum = 0;
   let lossRCount = 0;
+  let flatRCount = 0;
 
   let equity = 0;
   let peakEquity = 0;
@@ -870,19 +878,63 @@ export function computePerformanceStats(signals: TradingSignal[]): PerformanceSt
   let currentStreak = 0;
   let bestWinStreak = 0;
 
-  const attrMap = new Map<StrategyKey, { total: number; tp: number; sl: number; closed: number; rSum: number }>();
+  const attrMap = new Map<
+    StrategyKey,
+    { total: number; tp: number; sl: number; closed: number; wins: number; losses: number; rSum: number }
+  >();
+  const tagMap = new Map<
+    string,
+    { total: number; closed: number; wins: number; losses: number; rSum: number }
+  >();
 
   for (const sig of signals) {
+    const isClosed = sig.status === 'tp' || sig.status === 'sl' || sig.status === 'closed';
+    const r =
+      sig.realizedR ?? (sig.status === 'tp' ? sig.rrRatio : sig.status === 'sl' ? -1 : 0);
     for (const key of sig.contributingStrategies || []) {
-      const entry = attrMap.get(key) ?? { total: 0, tp: 0, sl: 0, closed: 0, rSum: 0 };
+      const entry = attrMap.get(key) ?? {
+        total: 0,
+        tp: 0,
+        sl: 0,
+        closed: 0,
+        wins: 0,
+        losses: 0,
+        rSum: 0,
+      };
       entry.total++;
       if (sig.status === 'tp') entry.tp++;
       if (sig.status === 'sl') entry.sl++;
-      if (sig.status === 'tp' || sig.status === 'sl' || sig.status === 'closed') {
+      if (isClosed) {
         entry.closed++;
-        entry.rSum += sig.realizedR ?? 0;
+        entry.rSum += r;
+        if (r > 0) entry.wins++;
+        else if (r < 0) entry.losses++;
       }
       attrMap.set(key, entry);
+    }
+
+    if (sig.tags && sig.tags.length > 0) {
+      const seenTags = new Set<string>();
+      for (const raw of sig.tags) {
+        const tag = raw.trim().toLowerCase();
+        if (!tag || seenTags.has(tag)) continue;
+        seenTags.add(tag);
+        const tEntry = tagMap.get(tag) ?? {
+          total: 0,
+          closed: 0,
+          wins: 0,
+          losses: 0,
+          rSum: 0,
+        };
+        tEntry.total++;
+        if (isClosed) {
+          tEntry.closed++;
+          tEntry.rSum += r;
+          if (r > 0) tEntry.wins++;
+          else if (r < 0) tEntry.losses++;
+        }
+        tagMap.set(tag, tEntry);
+      }
     }
   }
 
@@ -904,6 +956,8 @@ export function computePerformanceStats(signals: TradingSignal[]): PerformanceSt
       lossRSum += Math.abs(r);
       lossRCount++;
       currentStreak = currentStreak <= 0 ? currentStreak - 1 : -1;
+    } else {
+      flatRCount++;
     }
 
     equity += pct;
@@ -913,7 +967,10 @@ export function computePerformanceStats(signals: TradingSignal[]): PerformanceSt
   }
 
   const closedCount = closedSignals.length;
-  const winRate = closedCount > 0 ? (tpSignals.length / Math.max(1, tpSignals.length + slSignals.length)) * 100 : 0;
+  const decidedRCount = winRCount + lossRCount;
+  const winRate = decidedRCount > 0 ? (winRCount / decidedRCount) * 100 : 0;
+  const tpSlTotal = tpSignals.length + slSignals.length;
+  const tpSlWinRate = tpSlTotal > 0 ? (tpSignals.length / tpSlTotal) * 100 : 0;
   const profitFactor =
     grossLossPct > 0 ? grossWinPct / grossLossPct : grossWinPct > 0 ? Infinity : null;
   const cumulativeR = returnsR.reduce((a, b) => a + b, 0);
@@ -938,10 +995,25 @@ export function computePerformanceStats(signals: TradingSignal[]): PerformanceSt
       tp: v.tp,
       sl: v.sl,
       closed: v.closed,
-      winRate: v.tp + v.sl > 0 ? (v.tp / (v.tp + v.sl)) * 100 : 0,
+      wins: v.wins,
+      losses: v.losses,
+      winRate: v.wins + v.losses > 0 ? (v.wins / (v.wins + v.losses)) * 100 : 0,
       avgR: v.closed > 0 ? v.rSum / v.closed : 0,
     }))
     .sort((a, b) => b.total - a.total || b.winRate - a.winRate);
+
+  const tagAttributions: TagAttribution[] = Array.from(tagMap.entries())
+    .map(([tag, v]) => ({
+      tag,
+      total: v.total,
+      closed: v.closed,
+      wins: v.wins,
+      losses: v.losses,
+      winRate: v.wins + v.losses > 0 ? (v.wins / (v.wins + v.losses)) * 100 : 0,
+      avgR: v.closed > 0 ? v.rSum / v.closed : 0,
+      cumulativeR: v.rSum,
+    }))
+    .sort((a, b) => b.total - a.total || b.avgR - a.avgR);
 
   const closedTimestamps = closedSignals.map((s) => s.closedAt ?? s.timestamp);
   const cusum = computeCUSUMDrift(returnsR, closedTimestamps);
@@ -952,7 +1024,11 @@ export function computePerformanceStats(signals: TradingSignal[]): PerformanceSt
     closed: closedCount,
     tp: tpSignals.length,
     sl: slSignals.length,
+    winCount: winRCount,
+    lossCount: lossRCount,
+    flatCount: flatRCount,
     winRate,
+    tpSlWinRate,
     profitFactor,
     expectancyR,
     avgWinR,
@@ -964,6 +1040,7 @@ export function computePerformanceStats(signals: TradingSignal[]): PerformanceSt
     currentStreak,
     bestWinStreak,
     attributions,
+    tagAttributions,
     cusum,
   };
 }

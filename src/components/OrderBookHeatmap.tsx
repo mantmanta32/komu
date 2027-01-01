@@ -99,17 +99,19 @@ export const OrderBookHeatmap = forwardRef<OrderBookHeatmapHandle, OrderBookHeat
         // Left 62%: Time-Series Liquidity Heatmap | Right 38%: Live Order Book Depth Bars
         const splitX = Math.floor(width * 0.62);
 
-        // Focus vertical window tightly around live order book + recent snapshots for rich liquidity contrast
+        // Focus vertical window around nearest 50 levels + recent snapshots so deep 500-level tails don't flatten price action
         const recentHist = history.slice(-110);
-        const curBidMin = book.bids[book.bids.length - 1][0];
-        const curAskMax = book.asks[book.asks.length - 1][0];
-        const bookSpan = Math.max(curAskMax - curBidMin, refPrice * 0.00012);
+        const bidFocusIdx = Math.min(49, book.bids.length - 1);
+        const askFocusIdx = Math.min(49, book.asks.length - 1);
+        const curBidMin = book.bids[bidFocusIdx][0];
+        const curAskMax = book.asks[askFocusIdx][0];
+        const bookSpan = Math.max(curAskMax - curBidMin, refPrice * 0.00025);
         const midVals = recentHist.map((s) => s.midPrice).filter(Number.isFinite);
         const histMin = midVals.length ? Math.min(...midVals) : refPrice;
         const histMax = midVals.length ? Math.max(...midVals) : refPrice;
 
         // Clamp vertical span so a single old spike doesn't crush the live book into a thin line
-        const maxAllowedHalfSpan = Math.max(bookSpan * 2.2, (histMax - histMin) * 0.52);
+        const maxAllowedHalfSpan = Math.max(bookSpan * 1.8, (histMax - histMin) * 0.55);
         let minP = Math.max(refPrice - maxAllowedHalfSpan, Math.min(curBidMin, histMin));
         let maxP = Math.min(refPrice + maxAllowedHalfSpan, Math.max(curAskMax, histMax));
         if (!Number.isFinite(minP) || !Number.isFinite(maxP) || maxP <= minP) {
@@ -162,6 +164,31 @@ export const OrderBookHeatmap = forwardRef<OrderBookHeatmapHandle, OrderBookHeat
         });
         ctx.stroke();
         ctx.globalAlpha = 1;
+
+        // Highlight detected institutional walls inside visible heatmap band
+        if (ms && ms.walls.length > 0) {
+          ctx.save();
+          ctx.setLineDash([3, 3]);
+          ctx.lineWidth = 1;
+          ctx.font = '9px "JetBrains Mono", monospace';
+          ctx.textAlign = 'right';
+          for (const wl of ms.walls.slice(0, 8)) {
+            if (wl.price < minP || wl.price > maxP) continue;
+            const y = priceToY(wl.price);
+            ctx.strokeStyle = 'rgba(251, 191, 36, 0.55)';
+            ctx.beginPath();
+            ctx.moveTo(0, y);
+            ctx.lineTo(splitX, y);
+            ctx.stroke();
+            ctx.fillStyle = '#fbbf24';
+            ctx.fillText(
+              `★ $${formatCompactNumber(wl.notionalUsd)} (${Math.abs(wl.distancePct).toFixed(2)}%)`,
+              splitX - 6,
+              Math.max(10, Math.min(height - 4, y - 3))
+            );
+          }
+          ctx.restore();
+        }
 
         // Left-edge price labels on heatmap
         ctx.fillStyle = textSec;
@@ -246,8 +273,12 @@ export const OrderBookHeatmap = forwardRef<OrderBookHeatmapHandle, OrderBookHeat
       textSec: string,
       borderCol: string
     ) => {
-      const asks = book.asks.slice(0, 20).reverse();
-      const bids = book.bids.slice(0, 20);
+      const levelLimit =
+        mode === 'depth'
+          ? Math.min(40, Math.max(20, Math.floor((h - 32) / 11)))
+          : 20;
+      const asks = book.asks.slice(0, levelLimit).reverse();
+      const bids = book.bids.slice(0, levelLimit);
       const maxQty = Math.max(
         1e-9,
         ...asks.map((l) => l[1]),
@@ -433,10 +464,23 @@ export const OrderBookHeatmap = forwardRef<OrderBookHeatmapHandle, OrderBookHeat
                     {microstructure.spreadBps.toFixed(2)} bps
                   </strong>
                 </span>
+                <span aria-hidden="true">·</span>
+                <span className="text-[var(--text-muted)]">
+                  {microstructure.depthLevels} kademe
+                </span>
                 {microstructure.walls.length > 0 && (
                   <>
                     <span aria-hidden="true">·</span>
-                    <span className="text-[var(--neutral)] font-semibold">
+                    <span
+                      className="text-[var(--neutral)] font-semibold"
+                      title={microstructure.walls
+                        .slice(0, 6)
+                        .map(
+                          (w) =>
+                            `${w.side === 'bid' ? 'ALIŞ' : 'SATIŞ'} $${formatCompactNumber(w.notionalUsd)} @ ${formatPrice(w.price)} (${Math.abs(w.distancePct).toFixed(2)}%)`
+                        )
+                        .join(' | ')}
+                    >
                       Duvar: {microstructure.walls.length} (
                       ${formatCompactNumber(
                         microstructure.walls.reduce((s, w) => s + w.notionalUsd, 0)
