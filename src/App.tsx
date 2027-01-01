@@ -245,8 +245,8 @@ export default function App() {
           : 'var(--text-main)'
       : 'var(--text-main)';
 
-  const buyChargeRatio = Math.min(1, confluence.buyScore / Math.max(1, confluence.threshold));
-  const sellChargeRatio = Math.min(1, confluence.sellScore / Math.max(1, confluence.threshold));
+  const buyChargeRatio = Math.min(1, confluence.buyScore / Math.max(1, confluence.buyThreshold));
+  const sellChargeRatio = Math.min(1, confluence.sellScore / Math.max(1, confluence.sellThreshold));
 
   const heatmapOnly = !showChart && showHeatmap;
   const bothHidden = !showChart && !showHeatmap;
@@ -349,10 +349,11 @@ export default function App() {
                 type="button"
                 onClick={() => setSignalsOpen(true)}
                 className={`term-btn py-1 px-2.5 text-[10px] ${
-                  stats.active > 0 ? 'term-btn-active' : ''
+                  stats.active > 0 || snapshot.pendingSignals.length > 0 ? 'term-btn-active' : ''
                 }`}
               >
-                SİNYALLER ({stats.active > 0 ? stats.active : stats.total})
+                SİNYALLER ({stats.active > 0 ? stats.active : stats.total}
+                {snapshot.pendingSignals.length > 0 ? ` +${snapshot.pendingSignals.length}` : ''})
               </button>
               <button
                 type="button"
@@ -598,14 +599,17 @@ export default function App() {
                   <div className="space-y-1">
                     <div className="flex justify-between text-[10px] font-mono-tabular gap-2">
                       <span className="text-[var(--positive)] font-bold whitespace-nowrap">
-                        ALIM UYUMU ({confluence.buyScore}/{confluence.threshold})
+                        ALIM UYUMU ({confluence.buyScore}/{confluence.buyThreshold}
+                        {confluence.buyThreshold > confluence.threshold ? ` +${confluence.reverseHysteresisPoints}H` : ''})
                       </span>
                       <span className="text-[var(--text-muted)] whitespace-nowrap">
                         {confluence.buyCooldownRemainingMs > 0
                           ? `Alım CD ${(confluence.buyCooldownRemainingMs / 1000).toFixed(1)}s`
-                          : confluence.globalCooldownRemainingMs > 0
-                            ? `Genel CD ${(confluence.globalCooldownRemainingMs / 1000).toFixed(1)}s`
-                            : ''}
+                          : confluence.buyOppositeCooldownRemainingMs > 0
+                            ? `Ters CD ${(confluence.buyOppositeCooldownRemainingMs / 1000).toFixed(1)}s`
+                            : confluence.globalCooldownRemainingMs > 0
+                              ? `Genel CD ${(confluence.globalCooldownRemainingMs / 1000).toFixed(1)}s`
+                              : ''}
                       </span>
                     </div>
                     <div className="h-1.5 rounded bg-[var(--border)] overflow-hidden">
@@ -618,14 +622,17 @@ export default function App() {
                   <div className="space-y-1">
                     <div className="flex justify-between text-[10px] font-mono-tabular gap-2">
                       <span className="text-[var(--negative)] font-bold whitespace-nowrap">
-                        SATIM UYUMU ({confluence.sellScore}/{confluence.threshold})
+                        SATIM UYUMU ({confluence.sellScore}/{confluence.sellThreshold}
+                        {confluence.sellThreshold > confluence.threshold ? ` +${confluence.reverseHysteresisPoints}H` : ''})
                       </span>
                       <span className="text-[var(--text-muted)] whitespace-nowrap">
                         {confluence.sellCooldownRemainingMs > 0
                           ? `Satım CD ${(confluence.sellCooldownRemainingMs / 1000).toFixed(1)}s`
-                          : confluence.globalCooldownRemainingMs > 0
-                            ? `Genel CD ${(confluence.globalCooldownRemainingMs / 1000).toFixed(1)}s`
-                            : ''}
+                          : confluence.sellOppositeCooldownRemainingMs > 0
+                            ? `Ters CD ${(confluence.sellOppositeCooldownRemainingMs / 1000).toFixed(1)}s`
+                            : confluence.globalCooldownRemainingMs > 0
+                              ? `Genel CD ${(confluence.globalCooldownRemainingMs / 1000).toFixed(1)}s`
+                              : ''}
                       </span>
                     </div>
                     <div className="h-1.5 rounded bg-[var(--border)] overflow-hidden">
@@ -638,8 +645,8 @@ export default function App() {
                 </div>
 
                 {confluence.proposals.length > 0 && (
-                  <div className="text-[10px] font-mono-tabular text-[var(--text-secondary)] truncate max-w-[340px]">
-                    Son: {confluence.proposals[0].displayName} ({confluence.proposals[0].direction === 'buy' ? 'AL' : 'SAT'} +{confluence.proposals[0].score})
+                  <div className="text-[10px] font-mono-tabular text-[var(--text-secondary)] truncate max-w-[360px]">
+                    Son: {confluence.proposals[0].displayName} ({confluence.proposals[0].direction === 'buy' ? 'AL' : 'SAT'} +{confluence.proposals[0].score} · {(confluence.proposalExpiresInMs / 1000).toFixed(1)}s)
                   </div>
                 )}
               </div>
@@ -686,6 +693,8 @@ export default function App() {
             ref={heatmapRef}
             theme={effectiveTheme}
             microstructure={microstructure}
+            recentSpoofs={snapshot.recentSpoofs}
+            anomalyReport={snapshot.anomalyReport}
             visible={showHeatmap}
             fullHeight={heatmapOnly}
             currentPrice={marketData.price}
@@ -746,6 +755,7 @@ export default function App() {
         }}
         onManualMarkSignal={(id, status) => engineRef.current?.manualMarkSignal(id, status)}
         storageStats={storageStats}
+        confirmationStats={snapshot.confirmationStats}
         onExportBackup={handleExportBackup}
       />
 
@@ -753,12 +763,15 @@ export default function App() {
         open={signalsOpen}
         onClose={() => setSignalsOpen(false)}
         signals={snapshot.signals}
+        pendingSignals={snapshot.pendingSignals}
+        confirmationStats={snapshot.confirmationStats}
         stats={stats}
         currentSymbol={snapshot.currentSymbol}
         currentPrice={marketData.price}
         focusedSignalId={focusedSignalId}
         onFocusSignal={(id) => setFocusedSignalId((prev) => (prev === id ? null : id))}
         onManualMark={(id, status) => engineRef.current?.manualMarkSignal(id, status)}
+        onCancelPendingSignal={(id) => engineRef.current?.cancelPendingSignal(id)}
       />
 
       <NotificationStack

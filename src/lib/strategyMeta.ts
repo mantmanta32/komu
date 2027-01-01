@@ -153,6 +153,22 @@ export const STRATEGY_METADATA: StrategyMeta[] = [
     defaultWeight: 5,
     defaultActive: true,
   },
+  {
+    key: 'candleCharacter',
+    displayName: 'Candle Character',
+    category: 'Momentum',
+    shortDesc: 'Gövde/fitil karakteri (Marubozu, Pin-Bar, Engulfing), ATR & taker hacim onayı',
+    defaultWeight: 4,
+    defaultActive: true,
+  },
+  {
+    key: 'volatilityBreakout',
+    displayName: 'Volatility Breakout',
+    category: 'Momentum',
+    shortDesc: 'Klasik BB/ATR sıkışması (bant persentili) sonrası hacim & taker onaylı kırılım',
+    defaultWeight: 5,
+    defaultActive: true,
+  },
 ];
 
 export const STRATEGY_METADATA_MAP: Record<StrategyKey, StrategyMeta> = STRATEGY_METADATA.reduce(

@@ -782,6 +782,305 @@ export class FundingRateReversalStrategy extends BaseStrategy {
   }
 }
 
+/**
+ * 20. Candle Character — Candlestick microstructure anatomy (Marubozu impulse,
+ *     Pin-Bar liquidity rejection, Engulfing) with ATR significance, Volume Z-score
+ *     and real Binance taker buy/sell delta confirmation
+ */
+export class CandleCharacterStrategy extends BaseStrategy {
+  private lastEmittedCandleTime: Record<string, number> = {};
+  private readonly minBodyRatio = 0.62;
+  private readonly maxOpposingWickRatio = 0.18;
+  private readonly analysisWindowFraction = 0.25; // final 25% of live candle
+
+  constructor() {
+    super('candleCharacter');
+  }
+
+  public override reset(): void {
+    super.reset();
+    this.lastEmittedCandleTime = {};
+  }
+
+  public override periodicAnalyze(ctx: StrategyContext): void {
+    const c = ctx.candles;
+    if (c.length < 4) return;
+
+    const live = c[c.length - 1];
+    const prev = c[c.length - 2];
+    const tfMs = live.time - prev.time;
+    if (!Number.isFinite(tfMs) || tfMs <= 0) return;
+
+    const ageMs = Date.now() - live.time;
+    const isClosingWindow = ageMs >= tfMs * (1 - this.analysisWindowFraction);
+
+    // Evaluate live candle during its final 25%, otherwise check the just-closed candle
+    const target = isClosingWindow ? live : prev;
+    const prior = isClosingWindow ? prev : c[c.length - 3];
+    if (!target || !prior) return;
+
+    // Avoid firing multiple times for the exact same candle
+    if (this.lastEmittedCandleTime[ctx.symbol] === target.time) return;
+
+    const range = target.high - target.low;
+    if (!Number.isFinite(range) || range <= 0 || target.open <= 0) return;
+
+    // Significance filter: ignore dead micro-candles relative to real ATR
+    const atr = ctx.indicators.atrLast;
+    const minRange = atr && atr > 0 ? atr * 0.55 : target.open * 0.0004;
+    if (range < minRange) return;
+
+    const body = Math.abs(target.close - target.open);
+    const bodyRatio = body / range;
+    const upperWick = target.high - Math.max(target.open, target.close);
+    const lowerWick = Math.min(target.open, target.close) - target.low;
+    const upperWickRatio = upperWick / range;
+    const lowerWickRatio = lowerWick / range;
+    const closePos = (target.close - target.low) / range;
+
+    const isBull = target.close > target.open;
+    const isBear = target.close < target.open;
+    const volZ = ctx.indicators.volZScore ?? 0;
+
+    // Real Binance taker buy ratio for the candle when available
+    const hasTakerVol =
+      target.takerBuyBaseVolume !== undefined &&
+      Number.isFinite(target.takerBuyBaseVolume) &&
+      target.volume > 0;
+    const takerBuyRatio = hasTakerVol
+      ? Math.max(0, Math.min(1, target.takerBuyBaseVolume! / target.volume))
+      : ctx.orderFlow.buyRatio5s;
+
+    const ema21Idx = isClosingWindow ? c.length - 1 : c.length - 2;
+    const ema21 = ctx.indicators.ema21[ema21Idx];
+
+    // 1. Marubozu / Strong Directional Impulse Candle (core Candle Character)
+    if (bodyRatio >= this.minBodyRatio) {
+      if (isBull && upperWickRatio <= this.maxOpposingWickRatio && takerBuyRatio >= 0.52) {
+        const strong = bodyRatio >= 0.78 && (volZ >= 1.1 || takerBuyRatio >= 0.62);
+        this.lastEmittedCandleTime[ctx.symbol] = target.time;
+        this.emit(
+          ctx,
+          'buy',
+          `Güçlü Alıcı Mumu (Gövde %${Math.round(bodyRatio * 100)}, Taker %${Math.round(takerBuyRatio * 100)})`,
+          strong ? 5 : 4
+        );
+        return;
+      }
+      if (isBear && lowerWickRatio <= this.maxOpposingWickRatio && takerBuyRatio <= 0.48) {
+        const strong = bodyRatio >= 0.78 && (volZ >= 1.1 || takerBuyRatio <= 0.38);
+        this.lastEmittedCandleTime[ctx.symbol] = target.time;
+        this.emit(
+          ctx,
+          'sell',
+          `Güçlü Satıcı Mumu (Gövde %${Math.round(bodyRatio * 100)}, Taker %${Math.round((1 - takerBuyRatio) * 100)})`,
+          strong ? 5 : 4
+        );
+        return;
+      }
+    }
+
+    // 2. Pin-Bar / Liquidity Rejection Wick (Hammer / Shooting Star)
+    if (bodyRatio <= 0.34) {
+      const sweptLow = target.low < prior.low || (Number.isFinite(ema21) && target.low < ema21);
+      if (lowerWickRatio >= 0.58 && upperWickRatio <= 0.16 && closePos >= 0.62 && sweptLow) {
+        const strong = volZ >= 1.2 || lowerWickRatio >= 0.68;
+        this.lastEmittedCandleTime[ctx.symbol] = target.time;
+        this.emit(
+          ctx,
+          'buy',
+          `Alt Fitil Reddi / Pin-Bar (%${Math.round(lowerWickRatio * 100)} fitil)`,
+          strong ? 5 : 4
+        );
+        return;
+      }
+
+      const sweptHigh = target.high > prior.high || (Number.isFinite(ema21) && target.high > ema21);
+      if (upperWickRatio >= 0.58 && lowerWickRatio <= 0.16 && closePos <= 0.38 && sweptHigh) {
+        const strong = volZ >= 1.2 || upperWickRatio >= 0.68;
+        this.lastEmittedCandleTime[ctx.symbol] = target.time;
+        this.emit(
+          ctx,
+          'sell',
+          `Üst Fitil Reddi / Pin-Bar (%${Math.round(upperWickRatio * 100)} fitil)`,
+          strong ? 5 : 4
+        );
+        return;
+      }
+    }
+
+    // 3. Engulfing Character (body consumes opposing prior candle body)
+    const priorRange = Math.max(1e-12, prior.high - prior.low);
+    const priorBody = Math.abs(prior.close - prior.open);
+    const priorMeaningful = priorBody / priorRange >= 0.25;
+    if (priorMeaningful && bodyRatio >= 0.55 && body >= priorBody * 1.15) {
+      const priorBear = prior.close < prior.open;
+      const priorBull = prior.close > prior.open;
+      if (isBull && priorBear && target.open <= prior.close && target.close >= prior.open && (volZ >= 0.5 || takerBuyRatio >= 0.54)) {
+        this.lastEmittedCandleTime[ctx.symbol] = target.time;
+        this.emit(
+          ctx,
+          'buy',
+          `Boğa Yutan Mum (Engulfing ${(body / Math.max(1e-12, priorBody)).toFixed(1)}x)`,
+          volZ >= 1.3 ? 5 : 4
+        );
+        return;
+      }
+      if (isBear && priorBull && target.open >= prior.close && target.close <= prior.open && (volZ >= 0.5 || takerBuyRatio <= 0.46)) {
+        this.lastEmittedCandleTime[ctx.symbol] = target.time;
+        this.emit(
+          ctx,
+          'sell',
+          `Ayı Yutan Mum (Engulfing ${(body / Math.max(1e-12, priorBody)).toFixed(1)}x)`,
+          volZ >= 1.3 ? 5 : 4
+        );
+      }
+    }
+  }
+}
+
+/**
+ * 21. Volatility Breakout — Classic BB/ATR Squeeze (width vs ATR ratio & 50-bar 25th percentile)
+ *     followed by volume-, body-, and real Binance taker-confirmed band breakout
+ */
+export class VolatilityBreakoutStrategy extends BaseStrategy {
+  private lastEmittedCandleTime: Record<string, number> = {};
+  private readonly squeezeLookback = 50;
+  private readonly recentSqueezeWindow = 5;
+  private readonly bbToAtrMult = 2.8; // total BB width (4σ) <= 2.8x ATR => tight compression
+  private readonly breakoutVolMult = 1.45;
+
+  constructor() {
+    super('volatilityBreakout');
+  }
+
+  public override reset(): void {
+    super.reset();
+    this.lastEmittedCandleTime = {};
+  }
+
+  public override periodicAnalyze(ctx: StrategyContext): void {
+    const c = ctx.candles;
+    const { bollinger, atr, volSma20, volZScore } = ctx.indicators;
+    const lastIdx = c.length - 1;
+    if (lastIdx < 25 || !bollinger.upper.length || !atr.length || !volSma20 || volSma20 <= 0) {
+      return;
+    }
+
+    const last = c[lastIdx];
+    if (this.lastEmittedCandleTime[ctx.symbol] === last.time) return;
+
+    const currUpper = bollinger.upper[lastIdx];
+    const currMiddle = bollinger.middle[lastIdx];
+    const currLower = bollinger.lower[lastIdx];
+    const prevUpper = bollinger.upper[lastIdx - 1];
+    const prevLower = bollinger.lower[lastIdx - 1];
+    const currAtr = atr[lastIdx];
+
+    if (
+      !Number.isFinite(currUpper) ||
+      !Number.isFinite(currMiddle) ||
+      !Number.isFinite(currLower) ||
+      !Number.isFinite(prevUpper) ||
+      !Number.isFinite(prevLower) ||
+      !Number.isFinite(currAtr) ||
+      currMiddle <= 0 ||
+      currAtr <= 0
+    ) {
+      return;
+    }
+
+    // Build historical BB width distribution for adaptive percentile squeeze check
+    const startIdx = Math.max(0, lastIdx - this.squeezeLookback);
+    const widthHistory: number[] = [];
+    for (let i = startIdx; i < lastIdx; i++) {
+      const u = bollinger.upper[i];
+      const m = bollinger.middle[i];
+      const l = bollinger.lower[i];
+      if (Number.isFinite(u) && Number.isFinite(m) && Number.isFinite(l) && m > 0) {
+        widthHistory.push((u - l) / m);
+      }
+    }
+    if (widthHistory.length < 15) return;
+
+    const sortedWidths = [...widthHistory].sort((a, b) => a - b);
+    const p25Width = sortedWidths[Math.floor(sortedWidths.length * 0.25)];
+
+    // Check if any bar in the recent window (including prior bar) was in BB/ATR squeeze
+    let squeezed = false;
+    let minWidthPct = Infinity;
+    const squeezeStart = Math.max(0, lastIdx - this.recentSqueezeWindow);
+    for (let i = squeezeStart; i < lastIdx; i++) {
+      const u = bollinger.upper[i];
+      const m = bollinger.middle[i];
+      const l = bollinger.lower[i];
+      const a = atr[i];
+      if (
+        !Number.isFinite(u) ||
+        !Number.isFinite(m) ||
+        !Number.isFinite(l) ||
+        !Number.isFinite(a) ||
+        m <= 0 ||
+        a <= 0
+      ) {
+        continue;
+      }
+      const bw = (u - l) / m;
+      const atrRatio = a / m;
+      if (bw < minWidthPct) minWidthPct = bw;
+      if (bw <= atrRatio * this.bbToAtrMult || bw <= p25Width) {
+        squeezed = true;
+      }
+    }
+    if (!squeezed) return;
+
+    const range = Math.max(1e-12, last.high - last.low);
+    const bodyRatio = Math.abs(last.close - last.open) / range;
+    if (bodyRatio < 0.45) return;
+
+    const volZ = volZScore ?? 0;
+    const volRatio = last.volume / volSma20;
+    const volConfirmed = volRatio >= this.breakoutVolMult || volZ >= 1.2;
+    if (!volConfirmed) return;
+
+    const hasTakerVol =
+      last.takerBuyBaseVolume !== undefined &&
+      Number.isFinite(last.takerBuyBaseVolume) &&
+      last.volume > 0;
+    const takerBuyRatio = hasTakerVol
+      ? Math.max(0, Math.min(1, last.takerBuyBaseVolume! / last.volume))
+      : ctx.orderFlow.buyRatio5s;
+
+    const widthPctLabel = Number.isFinite(minWidthPct) ? (minWidthPct * 100).toFixed(2) : '0.00';
+    const isStrongExpansion = volZ >= 1.8 || range >= currAtr * 1.25;
+
+    // Bullish breakout above upper Bollinger Band
+    const brokeUp = last.close > last.open && (last.close > currUpper || last.close > prevUpper);
+    if (brokeUp && takerBuyRatio >= 0.51) {
+      this.lastEmittedCandleTime[ctx.symbol] = last.time;
+      this.emit(
+        ctx,
+        'buy',
+        `BB/ATR Sıkışma Kırılımı ↑ (BW:%${widthPctLabel}, Hacim ${volRatio.toFixed(1)}x)`,
+        isStrongExpansion ? 5 : 4
+      );
+      return;
+    }
+
+    // Bearish breakout below lower Bollinger Band
+    const brokeDown = last.close < last.open && (last.close < currLower || last.close < prevLower);
+    if (brokeDown && takerBuyRatio <= 0.49) {
+      this.lastEmittedCandleTime[ctx.symbol] = last.time;
+      this.emit(
+        ctx,
+        'sell',
+        `BB/ATR Sıkışma Kırılımı ↓ (BW:%${widthPctLabel}, Hacim ${volRatio.toFixed(1)}x)`,
+        isStrongExpansion ? 5 : 4
+      );
+    }
+  }
+}
+
 export function createAllStrategies(): Record<StrategyKey, BaseStrategy> {
   return {
     wallBounce: new WallBounceStrategy(),
@@ -803,26 +1102,31 @@ export function createAllStrategies(): Record<StrategyKey, BaseStrategy> {
     cvdAbsorption: new CVDAbsorptionStrategy(),
     emaRibbonSqueeze: new EMARibbonSqueezeStrategy(),
     fundingRateReversal: new FundingRateReversalStrategy(),
+    candleCharacter: new CandleCharacterStrategy(),
+    volatilityBreakout: new VolatilityBreakoutStrategy(),
   };
 }
 
 /**
- * Multi-Strategy Confluence Engine with live score charge decay & directional cooldowns
+ * Multi-Strategy Confluence Engine with proposal timeout decay,
+ * directional cooldowns, and opposite-direction hysteresis
  */
 export class ConfluenceEngine {
   private proposals: StrategyProposal[] = [];
   private lastSignalTime = 0;
+  private lastSignalDirection: SignalDirection | null = null;
   private lastSignalTimeByDirection: Record<SignalDirection, number> = { buy: 0, sell: 0 };
 
   public reset(): void {
     this.proposals = [];
     this.lastSignalTime = 0;
+    this.lastSignalDirection = null;
     this.lastSignalTimeByDirection = { buy: 0, sell: 0 };
   }
 
   public prune(settings: TradingSettings): void {
     const now = Date.now();
-    const timeout = settings.cooldowns.proposalTimeoutMs || 3000;
+    const timeout = Math.max(500, settings.cooldowns.proposalTimeoutMs || 3000);
     this.proposals = this.proposals.filter((p) => now - p.timestamp < timeout);
   }
 
@@ -849,6 +1153,9 @@ export class ConfluenceEngine {
 
     const globalCd = settings.cooldowns.signalMs ?? 15_000;
     const sameDirCd = settings.cooldowns.sameDirectionMs ?? 30_000;
+    const oppDirCd = settings.cooldowns.oppositeDirectionMs ?? 20_000;
+    const reverseHys = Math.max(0, settings.cooldowns.reverseHysteresisPoints ?? 2);
+
     if (now - this.lastSignalTime < globalCd) {
       return { triggered: false };
     }
@@ -857,19 +1164,32 @@ export class ConfluenceEngine {
     const sellProposals = this.proposals.filter((p) => p.direction === 'sell');
     const buyScore = buyProposals.reduce((s, p) => s + p.score, 0);
     const sellScore = sellProposals.reduce((s, p) => s + p.score, 0);
-    const minThreshold = settings.confluenceThreshold;
+    const baseThreshold = settings.confluenceThreshold;
 
-    if (buyScore >= minThreshold && buyScore > sellScore) {
+    const buyThreshold =
+      this.lastSignalDirection === 'sell' ? baseThreshold + reverseHys : baseThreshold;
+    const sellThreshold =
+      this.lastSignalDirection === 'buy' ? baseThreshold + reverseHys : baseThreshold;
+
+    if (buyScore >= buyThreshold && buyScore > sellScore) {
       if (now - this.lastSignalTimeByDirection.buy < sameDirCd) return { triggered: false };
+      if (this.lastSignalDirection === 'sell' && now - this.lastSignalTimeByDirection.sell < oppDirCd) {
+        return { triggered: false };
+      }
       this.lastSignalTime = now;
+      this.lastSignalDirection = 'buy';
       this.lastSignalTimeByDirection.buy = now;
       this.proposals = [];
       return { triggered: true, direction: 'buy', proposals: buyProposals };
     }
 
-    if (sellScore >= minThreshold && sellScore > buyScore) {
+    if (sellScore >= sellThreshold && sellScore > buyScore) {
       if (now - this.lastSignalTimeByDirection.sell < sameDirCd) return { triggered: false };
+      if (this.lastSignalDirection === 'buy' && now - this.lastSignalTimeByDirection.buy < oppDirCd) {
+        return { triggered: false };
+      }
       this.lastSignalTime = now;
+      this.lastSignalDirection = 'sell';
       this.lastSignalTimeByDirection.sell = now;
       this.proposals = [];
       return { triggered: true, direction: 'sell', proposals: sellProposals };
@@ -882,6 +1202,11 @@ export class ConfluenceEngine {
     const now = Date.now();
     this.prune(settings);
 
+    const timeout = Math.max(500, settings.cooldowns.proposalTimeoutMs || 3000);
+    const oppDirCd = settings.cooldowns.oppositeDirectionMs ?? 20_000;
+    const reverseHys = Math.max(0, settings.cooldowns.reverseHysteresisPoints ?? 2);
+    const baseThreshold = settings.confluenceThreshold;
+
     const buyScore = this.proposals
       .filter((p) => p.direction === 'buy')
       .reduce((s, p) => s + p.score, 0);
@@ -889,12 +1214,26 @@ export class ConfluenceEngine {
       .filter((p) => p.direction === 'sell')
       .reduce((s, p) => s + p.score, 0);
 
+    const sorted = [...this.proposals].sort((a, b) => b.timestamp - a.timestamp);
+    const proposalExpiresInMs =
+      sorted.length > 0 ? Math.max(0, timeout - (now - sorted[0].timestamp)) : 0;
+
     return {
       buyScore,
       sellScore,
-      threshold: settings.confluenceThreshold,
-      proposals: [...this.proposals].sort((a, b) => b.timestamp - a.timestamp),
-      globalCooldownRemainingMs: Math.max(0, (settings.cooldowns.signalMs ?? 0) - (now - this.lastSignalTime)),
+      threshold: baseThreshold,
+      buyThreshold:
+        this.lastSignalDirection === 'sell' ? baseThreshold + reverseHys : baseThreshold,
+      sellThreshold:
+        this.lastSignalDirection === 'buy' ? baseThreshold + reverseHys : baseThreshold,
+      lastSignalDirection: this.lastSignalDirection,
+      reverseHysteresisPoints: reverseHys,
+      proposals: sorted,
+      proposalExpiresInMs,
+      globalCooldownRemainingMs: Math.max(
+        0,
+        (settings.cooldowns.signalMs ?? 0) - (now - this.lastSignalTime)
+      ),
       buyCooldownRemainingMs: Math.max(
         0,
         (settings.cooldowns.sameDirectionMs ?? 0) - (now - this.lastSignalTimeByDirection.buy)
@@ -903,6 +1242,14 @@ export class ConfluenceEngine {
         0,
         (settings.cooldowns.sameDirectionMs ?? 0) - (now - this.lastSignalTimeByDirection.sell)
       ),
+      buyOppositeCooldownRemainingMs:
+        this.lastSignalDirection === 'sell'
+          ? Math.max(0, oppDirCd - (now - this.lastSignalTimeByDirection.sell))
+          : 0,
+      sellOppositeCooldownRemainingMs:
+        this.lastSignalDirection === 'buy'
+          ? Math.max(0, oppDirCd - (now - this.lastSignalTimeByDirection.buy))
+          : 0,
     };
   }
 }

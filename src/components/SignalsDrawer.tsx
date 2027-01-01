@@ -1,30 +1,42 @@
 import { useState } from 'react';
-import { X, CheckCircle2, XCircle, Square } from 'lucide-react';
-import type { PerformanceStats, SignalStatus, TradingSignal } from '../types/trading';
+import { X, CheckCircle2, XCircle, Square, Clock } from 'lucide-react';
+import type {
+  ConfirmationStats,
+  PendingSignal,
+  PerformanceStats,
+  SignalStatus,
+  TradingSignal,
+} from '../types/trading';
 import { formatPercent, formatPrice, formatTime } from '../lib/formatters';
 
 interface SignalsDrawerProps {
   open: boolean;
   onClose: () => void;
   signals: TradingSignal[];
+  pendingSignals?: PendingSignal[];
+  confirmationStats?: ConfirmationStats;
   stats: PerformanceStats;
   currentSymbol: string;
   currentPrice: number;
   focusedSignalId?: string | null;
   onFocusSignal: (id: string) => void;
   onManualMark: (id: string, status: SignalStatus) => void;
+  onCancelPendingSignal?: (id: string) => void;
 }
 
 export function SignalsDrawer({
   open,
   onClose,
   signals,
+  pendingSignals = [],
+  confirmationStats,
   stats,
   currentSymbol,
   currentPrice,
   focusedSignalId,
   onFocusSignal,
   onManualMark,
+  onCancelPendingSignal,
 }: SignalsDrawerProps) {
   const [filter, setFilter] = useState<'all' | 'active' | 'tp' | 'sl'>('all');
 
@@ -46,6 +58,14 @@ export function SignalsDrawer({
               {stats.expectancyR >= 0 ? '+' : ''}
               {stats.expectancyR.toFixed(2)}R · Seri{' '}
               {stats.currentStreak > 0 ? `+${stats.currentStreak}W` : stats.currentStreak < 0 ? `${Math.abs(stats.currentStreak)}L` : '0'}
+              {confirmationStats &&
+                confirmationStats.confirmed + confirmationStats.rejected > 0 &&
+                ` · Teyit ${confirmationStats.confirmed}/${confirmationStats.confirmed + confirmationStats.rejected}`}
+              {stats.cusum.status === 'negative_drift' && (
+                <span style={{ color: 'var(--negative)' }} className="ml-1 font-bold">
+                  · DRIFT
+                </span>
+              )}
             </p>
           </div>
           <button
@@ -81,6 +101,51 @@ export function SignalsDrawer({
           ))}
         </div>
 
+        {/* Pending Candle-Close Confirmations */}
+        {pendingSignals.length > 0 && (
+          <div className="px-3 pt-2.5 pb-1 space-y-1.5 border-b border-[var(--border)] bg-[var(--input-bg)] shrink-0">
+            <div className="flex items-center gap-1.5 text-[10px] font-semibold text-[var(--neutral)]">
+              <Clock size={11} />
+              <span>Mum Kapanışı Bekleyen ({pendingSignals.length})</span>
+            </div>
+            {pendingSignals.map((p) => (
+              <div
+                key={p.id}
+                className="flex items-center justify-between gap-2 px-2 py-1.5 rounded border border-[var(--border)] bg-[var(--panel-elevated)] text-[10px] font-mono-tabular"
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <span
+                      className="font-bold"
+                      style={{ color: p.direction === 'buy' ? 'var(--positive)' : 'var(--negative)' }}
+                    >
+                      {p.direction === 'buy' ? 'AL' : 'SAT'}
+                    </span>
+                    <span className="font-semibold text-[var(--text-main)]">{p.symbol}</span>
+                    <span className="text-[var(--text-muted)]">
+                      {p.timeframe} · Skor {p.score}
+                    </span>
+                  </div>
+                  <div className="text-[var(--text-secondary)] truncate">
+                    Tetik: {formatPrice(p.signalPrice)} · {p.reason}
+                  </div>
+                </div>
+                {onCancelPendingSignal && (
+                  <button
+                    type="button"
+                    onClick={() => onCancelPendingSignal(p.id)}
+                    className="p-0.5 text-[var(--text-muted)] hover:text-[var(--negative)] cursor-pointer shrink-0"
+                    title="Bekleyen sinyali iptal et"
+                    aria-label="Bekleyen sinyali iptal et"
+                  >
+                    <X size={12} />
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+
         {/* Signal Feed */}
         <div className="flex-1 overflow-y-auto p-3 space-y-2.5">
           {filtered.length === 0 ? (
@@ -95,15 +160,17 @@ export function SignalsDrawer({
                   ? ((currentPrice - s.price) / s.price) * 100
                   : ((s.price - currentPrice) / s.price) * 100
                 : null;
-              const riskDist = Math.abs(s.price - s.sl);
+              const baseSl = s.initialSl ?? s.sl;
+              const riskDist =
+                s.initialRisk && s.initialRisk > 0 ? s.initialRisk : Math.abs(s.price - baseSl);
               const liveR =
                 isLiveSame && riskDist > 0
                   ? (s.direction === 'buy' ? currentPrice - s.price : s.price - currentPrice) / riskDist
                   : null;
-              // Normalize progress between SL (0%) and TP (100%)
+              // Normalize progress between initial SL (0%) and TP (100%)
               const progressPct =
-                isLiveSame && s.tp !== s.sl
-                  ? Math.max(0, Math.min(100, ((currentPrice - s.sl) / (s.tp - s.sl)) * 100))
+                isLiveSame && s.tp !== baseSl
+                  ? Math.max(0, Math.min(100, ((currentPrice - baseSl) / (s.tp - baseSl)) * 100))
                   : null;
 
               const isFocused = focusedSignalId === s.id;
@@ -128,7 +195,13 @@ export function SignalsDrawer({
                       </span>
                       <span className="text-[12px] font-bold text-[var(--text-main)]">{s.symbol}</span>
                       <span className="text-[10px] font-mono-tabular text-[var(--text-secondary)]">
-                        {s.timeframe} · Skor {s.score}{isFocused ? ' · Grafikte' : ''}
+                        {s.timeframe} · Skor {s.score}
+                        {(s.trailingStage ?? 0) >= 2
+                          ? ' · TRAIL'
+                          : s.beDone
+                            ? ' · BE'
+                            : ''}
+                        {isFocused ? ' · Grafikte' : ''}
                       </span>
                     </div>
                     <span className="text-[10px] font-mono-tabular text-[var(--text-muted)] shrink-0">

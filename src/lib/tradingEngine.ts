@@ -1,6 +1,7 @@
 import type {
   AggTrade,
   Candle,
+  ConfirmationStats,
   ConnectionStatus,
   EngineSnapshot,
   FeedSource,
@@ -10,6 +11,7 @@ import type {
   OrderBook,
   OrderBookMicrostructure,
   OrderFlowStats,
+  PendingSignal,
   PerformanceStats,
   SignalStatus,
   StrategyKey,
@@ -41,6 +43,8 @@ import {
 } from './strategies';
 import { ALL_STRATEGY_KEYS, STRATEGY_METADATA } from './strategyMeta';
 import { storageDb, type StorageStats } from './storageDb';
+import { SpoofDetector } from './spoofDetector';
+import { AnomalyScanner } from './anomalyScanner';
 
 const STORAGE_SETTINGS = 'utc_settings';
 const STORAGE_SIGNALS = 'utc_signals';
@@ -65,10 +69,22 @@ function createDefaultSettings(): TradingSettings {
     cooldowns: {
       signalMs: 15_000,
       sameDirectionMs: 30_000,
+      oppositeDirectionMs: 20_000,
+      reverseHysteresisPoints: 2,
       proposalTimeoutMs: 4_000,
       strategyProposalMs: 10_000,
     },
     trendRegimeFilter: true,
+    candleCloseConfirm: true,
+    spoofDetectorEnabled: true,
+    cusumDriftEnabled: true,
+    anomalyScannerEnabled: true,
+    breakevenTrailing: {
+      enabled: true,
+      beAtR: 0.8,
+      trailAfterR: 1.5,
+      trailToR: 0.5,
+    },
     soundEnabled: true,
     activeStrategies,
   };
@@ -161,10 +177,14 @@ export class TradingEngine {
   private orderFlow: OrderFlowStats = emptyOrderFlow();
 
   private signals: TradingSignal[] = [];
+  private pendingSignals: PendingSignal[] = [];
+  private confirmationStats: ConfirmationStats = { confirmed: 0, rejected: 0 };
   private stats: PerformanceStats;
   private settings: TradingSettings;
   private strategies: Record<StrategyKey, BaseStrategy>;
   private confluenceEngine = new ConfluenceEngine();
+  private spoofDetector = new SpoofDetector();
+  private anomalyScanner = new AnomalyScanner();
 
   private ws: WebSocket | null = null;
   private wsConnectedOnce = false;
@@ -314,9 +334,13 @@ export class TradingEngine {
       marketData: { ...this.marketData },
       orderBook: this.orderBook,
       microstructure: this.microstructure,
+      recentSpoofs: this.spoofDetector.getRecentEvents(45_000),
+      anomalyReport: this.anomalyScanner.getReport(this.spoofDetector.getRecentEvents(45_000)),
       indicators: this.indicators,
       orderFlow: { ...this.orderFlow },
       confluence: this.confluenceEngine.getState(this.settings),
+      pendingSignals: [...this.pendingSignals],
+      confirmationStats: { ...this.confirmationStats },
       signals: [...this.signals],
       stats: this.stats,
       settings: this.settings,
@@ -509,7 +533,10 @@ export class TradingEngine {
     this.cvdSession = 0;
     this.lastTradeTs = 0;
     this.orderFlow = emptyOrderFlow();
+    this.pendingSignals = [];
     this.confluenceEngine.reset();
+    this.spoofDetector.reset();
+    this.anomalyScanner.reset();
     for (const key of ALL_STRATEGY_KEYS) {
       this.strategies[key].reset();
     }
@@ -719,6 +746,29 @@ export class TradingEngine {
         }
       }
 
+      // Real-data Spoof Detector (reconciles vanished walls against actual @trade fills)
+      if (this.settings.spoofDetectorEnabled) {
+        const spoofs = this.spoofDetector.processOrderBook(
+          this.currentSymbol,
+          this.orderBook,
+          this.settings.params.wallBtc,
+          this.marketData.btcPrice,
+          this.marketData.price
+        );
+        for (const sp of spoofs) {
+          const sideLabel = sp.side === 'bid' ? 'ALIŞ' : 'SATIŞ';
+          const dirLabel = sp.expectedDirection === 'down' ? 'Baskı ↓' : 'Squeeze ↑';
+          const notionalK = Math.round(sp.pulledNotionalUsd / 1000);
+          const fillPct = Math.round(sp.fillRatio * 100);
+          this.notify(
+            `SPOOF · ${sideLabel} DUVARI ÇEKİLDİ · ${sp.symbol}`,
+            'warning',
+            `$${notionalK}K @ ${formatPrice(sp.price)} · %${fillPct} doldu (${(sp.lifetimeMs / 1000).toFixed(1)}s) · ${dirLabel}`
+          );
+          this.dirty = true;
+        }
+      }
+
       if (this.onDepthUpdate) {
         this.onDepthUpdate(this.orderBook, ms, this.heatmapHistory);
       }
@@ -750,6 +800,7 @@ export class TradingEngine {
       };
       const isClosed = Boolean(k.x);
 
+      let closedCandleForConfirm: Candle | null = null;
       if (this.candles.length > 0) {
         const last = this.candles[this.candles.length - 1];
         if (last.time === candle.time) {
@@ -760,7 +811,10 @@ export class TradingEngine {
             candle.close = last.close;
           }
           this.candles[this.candles.length - 1] = candle;
+          if (isClosed) closedCandleForConfirm = candle;
         } else if (candle.time > last.time) {
+          // Candle rolled over — if a k.x=true packet was missed, confirm against the finished candle
+          closedCandleForConfirm = last;
           this.candles.push(candle);
           if (this.candles.length > 500) this.candles.shift();
         } else {
@@ -769,10 +823,14 @@ export class TradingEngine {
         }
       } else {
         this.candles.push(candle);
+        if (isClosed) closedCandleForConfirm = candle;
       }
 
-      if (isClosed) {
+      if (isClosed || closedCandleForConfirm) {
         this.recalculateIndicators();
+      }
+      if (closedCandleForConfirm && this.pendingSignals.length > 0) {
+        this.evaluatePendingSignalsOnClose(closedCandleForConfirm);
       }
       if (this.onCandleUpdate) {
         this.onCandleUpdate(candle, this.indicators);
@@ -799,6 +857,9 @@ export class TradingEngine {
         timestamp: ts,
         notional: price * qty,
       };
+      if (this.settings.spoofDetectorEnabled) {
+        this.spoofDetector.recordTrade(trade);
+      }
 
       // Update live market price on every single @trade tick
       const prevPrice = this.marketData.price || price;
@@ -941,6 +1002,22 @@ export class TradingEngine {
         this.strategies[key].periodicAnalyze(ctx);
       }
     }
+    if (this.settings.anomalyScannerEnabled) {
+      const anomalies = this.anomalyScanner.scan(
+        this.currentSymbol,
+        this.candles,
+        this.indicators,
+        this.microstructure,
+        this.marketData.price
+      );
+      for (const a of anomalies) {
+        this.notify(
+          `ANOMALİ · ${a.title.toUpperCase()} · ${a.symbol}`,
+          a.severity === 'high' ? 'danger' : 'warning',
+          a.detail
+        );
+      }
+    }
     this.dirty = true;
   }
 
@@ -1008,8 +1085,99 @@ export class TradingEngine {
     }
 
     const now = Date.now();
-    const candleTime = snapTimestampToCandle(now, this.currentTimeframe);
+    const liveCandle = this.candles[this.candles.length - 1];
+    const candleTime = liveCandle ? liveCandle.time : snapTimestampToCandle(now, this.currentTimeframe);
 
+    // 3. Candle Close Confirmation System: hold signal until real candle close (k.x === true)
+    if (this.settings.candleCloseConfirm) {
+      const alreadyPending = this.pendingSignals.some(
+        (p) => p.symbol === this.currentSymbol && p.direction === direction && p.candleTime === candleTime
+      );
+      if (alreadyPending) return;
+
+      const pending: PendingSignal = {
+        id: `pend_${now}_${Math.random().toString(36).slice(2, 6)}`,
+        createdAt: now,
+        candleTime,
+        symbol: this.currentSymbol,
+        timeframe: this.currentTimeframe,
+        feed: this.feedSource,
+        direction,
+        signalPrice: price,
+        score: totalScore,
+        proposals: proposals.map((p) => ({ ...p })),
+        reason: proposals.map((p) => p.displayName).join(', '),
+      };
+      this.pendingSignals.unshift(pending);
+      if (this.pendingSignals.length > 10) this.pendingSignals.pop();
+      this.notify(
+        `ONAY BEKLİYOR · ${direction === 'buy' ? 'ALIM' : 'SATIM'} · ${pending.symbol}`,
+        'info',
+        `Skor: ${totalScore} · Mum kapanışı bekleniyor (${formatPrice(price)})`
+      );
+      this.emitNow();
+      return;
+    }
+
+    this.commitSignal(direction, proposals, price, candleTime, totalScore);
+  }
+
+  private evaluatePendingSignalsOnClose(closedCandle: Candle): void {
+    const remaining: PendingSignal[] = [];
+    const atr = this.indicators.atrLast;
+    const range = Math.max(1e-12, closedCandle.high - closedCandle.low);
+    const closePos = (closedCandle.close - closedCandle.low) / range;
+
+    for (const p of this.pendingSignals) {
+      if (p.symbol !== this.currentSymbol || closedCandle.time < p.candleTime) {
+        remaining.push(p);
+        continue;
+      }
+
+      const maxAdverseSlip =
+        atr && atr > 0 ? atr * 0.35 : p.signalPrice * 0.0015;
+
+      const confirmed =
+        p.direction === 'buy'
+          ? closedCandle.close >= p.signalPrice - maxAdverseSlip &&
+            (closedCandle.close >= closedCandle.open || closePos >= 0.48)
+          : closedCandle.close <= p.signalPrice + maxAdverseSlip &&
+            (closedCandle.close <= closedCandle.open || closePos <= 0.52);
+
+      if (confirmed) {
+        this.confirmationStats.confirmed++;
+        this.commitSignal(
+          p.direction,
+          p.proposals,
+          closedCandle.close,
+          closedCandle.time,
+          p.score,
+          `Mum kapanışı teyidi (${formatPrice(p.signalPrice)} → ${formatPrice(closedCandle.close)})`
+        );
+      } else {
+        this.confirmationStats.rejected++;
+        this.notify(
+          `SAHTE SİNYAL ENGELLENDİ · ${p.symbol}`,
+          'warning',
+          `${p.direction === 'buy' ? 'ALIM' : 'SATIM'} mum kapanışında teyit alamadı (${formatPrice(closedCandle.close)})`
+        );
+      }
+    }
+
+    this.pendingSignals = remaining;
+    this.dirty = true;
+  }
+
+  private commitSignal(
+    direction: 'buy' | 'sell',
+    proposals: StrategyProposal[],
+    price: number,
+    candleTime: number,
+    totalScore: number,
+    note?: string
+  ): void {
+    const now = Date.now();
+    const atr = this.indicators.atrLast;
     const rrRatio = this.settings.params.rrRatio || 1.5;
 
     let slDist: number;
@@ -1048,6 +1216,11 @@ export class TradingEngine {
       status: 'active',
       mfePct: 0,
       maePct: 0,
+      initialSl: sl,
+      initialRisk: Math.abs(price - sl),
+      beDone: false,
+      trailingStage: 0,
+      note,
     };
 
     this.signals.unshift(signal);
@@ -1058,8 +1231,9 @@ export class TradingEngine {
     const isWarTrigger = totalScore >= 8;
     this.lastFlash = { type: isWarTrigger ? 'war' : direction, ts: now };
 
+    const prefix = note ? 'TEYİTLİ ' : '';
     this.notify(
-      `${direction === 'buy' ? 'ALIM' : 'SATIM'} SİNYALİ · ${signal.symbol}`,
+      `${prefix}${direction === 'buy' ? 'ALIM' : 'SATIM'} SİNYALİ · ${signal.symbol}`,
       direction === 'buy' ? 'success' : 'danger',
       `Skor: ${totalScore} · Giriş: ${formatPrice(price)} · TP: ${formatPrice(tp)}`
     );
@@ -1072,12 +1246,28 @@ export class TradingEngine {
     this.emitNow();
   }
 
+  public cancelPendingSignal(id: string): void {
+    const before = this.pendingSignals.length;
+    this.pendingSignals = this.pendingSignals.filter((p) => p.id !== id);
+    if (this.pendingSignals.length !== before) {
+      this.emitNow();
+    }
+  }
+
   private checkAutoCloseSignals(livePrice: number): void {
     if (!livePrice || livePrice <= 0 || this.signals.length === 0) return;
     const changedSignals: TradingSignal[] = [];
+    const bt = this.settings.breakevenTrailing;
+    let shouldEmitOnly = false;
 
     for (const s of this.signals) {
       if (s.status !== 'active' || s.symbol !== this.currentSymbol) continue;
+
+      const initialSl = s.initialSl ?? s.sl;
+      const initialRisk =
+        s.initialRisk && s.initialRisk > 0 ? s.initialRisk : Math.abs(s.price - initialSl);
+      if (s.initialSl === undefined) s.initialSl = initialSl;
+      if (s.initialRisk === undefined && initialRisk > 0) s.initialRisk = initialRisk;
 
       const rawMovePct =
         s.direction === 'buy'
@@ -1087,12 +1277,76 @@ export class TradingEngine {
       if (rawMovePct > s.mfePct) s.mfePct = rawMovePct;
       if (rawMovePct < s.maePct) s.maePct = rawMovePct;
 
+      // Automatic Breakeven & Continuous Trailing Stop (ratchet-only, never loosens SL)
+      if (bt?.enabled && initialRisk > 0 && s.price > 0) {
+        const mfeR = ((s.mfePct / 100) * s.price) / initialRisk;
+        const beAtR = Math.max(0.2, bt.beAtR || 0.8);
+        const trailAfterR = Math.max(beAtR + 0.1, bt.trailAfterR || 1.5);
+        const trailToR = Math.max(0.1, bt.trailToR || 0.5);
+
+        // Stage 2: Trailing lock after trailAfterR reached
+        if (mfeR >= trailAfterR) {
+          const trailGapR = Math.max(0.35, trailAfterR - trailToR);
+          const targetLockR = Math.max(trailToR, mfeR - trailGapR);
+          const candidateSl =
+            s.direction === 'buy'
+              ? s.price + initialRisk * targetLockR
+              : s.price - initialRisk * targetLockR;
+          const minStep = initialRisk * 0.05;
+
+          const improved =
+            s.direction === 'buy'
+              ? candidateSl > s.sl + minStep && candidateSl < livePrice
+              : candidateSl < s.sl - minStep && candidateSl > livePrice;
+
+          if (improved) {
+            const firstTrail = (s.trailingStage ?? 0) < 2;
+            s.sl = candidateSl;
+            s.beDone = true;
+            s.trailingStage = 2;
+            changedSignals.push(s);
+            shouldEmitOnly = true;
+            if (firstTrail) {
+              this.notify(
+                `TRAILING STOP AKTİF · ${s.symbol}`,
+                'info',
+                `SL → ${formatPrice(s.sl)} (+${targetLockR.toFixed(2)}R kilitlendi)`
+              );
+            }
+          }
+        }
+        // Stage 1: Breakeven move (+small fee buffer)
+        else if (!s.beDone && mfeR >= beAtR) {
+          const beBuffer = Math.max(s.price * 0.0004, initialRisk * 0.05);
+          const candidateSl =
+            s.direction === 'buy' ? s.price + beBuffer : s.price - beBuffer;
+
+          const improved =
+            s.direction === 'buy'
+              ? candidateSl > s.sl && candidateSl < livePrice
+              : candidateSl < s.sl && candidateSl > livePrice;
+
+          if (improved) {
+            s.sl = candidateSl;
+            s.beDone = true;
+            s.trailingStage = Math.max(s.trailingStage ?? 0, 1);
+            changedSignals.push(s);
+            shouldEmitOnly = true;
+            this.notify(
+              `BREAKEVEN AKTİF · ${s.symbol}`,
+              'info',
+              `SL maliyete çekildi: ${formatPrice(s.sl)} (+${beAtR.toFixed(1)}R görüldü)`
+            );
+          }
+        }
+      }
+
       if (s.direction === 'buy') {
         if (livePrice >= s.tp) {
           this.finalizeSignal(s, 'tp', livePrice);
           changedSignals.push(s);
         } else if (livePrice <= s.sl) {
-          this.finalizeSignal(s, 'sl', livePrice);
+          this.finalizeStopExit(s, livePrice);
           changedSignals.push(s);
         }
       } else {
@@ -1100,7 +1354,7 @@ export class TradingEngine {
           this.finalizeSignal(s, 'tp', livePrice);
           changedSignals.push(s);
         } else if (livePrice >= s.sl) {
-          this.finalizeSignal(s, 'sl', livePrice);
+          this.finalizeStopExit(s, livePrice);
           changedSignals.push(s);
         }
       }
@@ -1112,12 +1366,63 @@ export class TradingEngine {
       } else {
         this.saveSignals();
       }
+      const prevDriftEvents = this.stats.cusum.driftEvents;
+      const prevClosed = this.stats.closed;
       this.stats = computePerformanceStats(this.signals);
+      if (this.stats.closed > prevClosed) {
+        this.checkCusumDriftAlert(prevDriftEvents);
+      }
       this.emitNow();
+    } else if (shouldEmitOnly) {
+      this.dirty = true;
     }
   }
 
-  private finalizeSignal(s: TradingSignal, status: SignalStatus, exitPrice: number): void {
+  private checkCusumDriftAlert(prevDriftEvents: number): void {
+    if (!this.settings.cusumDriftEnabled) return;
+    const c = this.stats.cusum;
+    if (c.driftEvents <= prevDriftEvents) return;
+
+    const baseStr = `${c.baselineMeanR >= 0 ? '+' : ''}${c.baselineMeanR.toFixed(2)}R`;
+    const recStr = `${c.recentMeanR >= 0 ? '+' : ''}${c.recentMeanR.toFixed(2)}R`;
+    if (c.status === 'negative_drift') {
+      this.notify(
+        'CUSUM PERFORMANS SAPMASI · NEGATİF',
+        'warning',
+        `İstatistiksel düşüş tespit edildi (Taban: ${baseStr} → Son: ${recStr})`
+      );
+    } else if (c.status === 'positive_drift') {
+      this.notify(
+        'CUSUM REJİM ARTIŞI · POZİTİF',
+        'success',
+        `İstatistiksel performans artışı (Taban: ${baseStr} → Son: ${recStr})`
+      );
+    }
+  }
+
+  private finalizeStopExit(s: TradingSignal, exitPrice: number): void {
+    const initialRisk =
+      s.initialRisk && s.initialRisk > 0 ? s.initialRisk : Math.abs(s.price - (s.initialSl ?? s.sl));
+    const moveR =
+      initialRisk > 0
+        ? (s.direction === 'buy' ? exitPrice - s.price : s.price - exitPrice) / initialRisk
+        : 0;
+
+    if ((s.trailingStage ?? 0) >= 2 && moveR > 0) {
+      this.finalizeSignal(s, 'closed', exitPrice, 'trailing');
+    } else if (s.beDone && moveR >= -0.15) {
+      this.finalizeSignal(s, 'closed', exitPrice, 'breakeven');
+    } else {
+      this.finalizeSignal(s, 'sl', exitPrice);
+    }
+  }
+
+  private finalizeSignal(
+    s: TradingSignal,
+    status: SignalStatus,
+    exitPrice: number,
+    exitTag?: 'breakeven' | 'trailing'
+  ): void {
     s.status = status;
     s.closedAt = Date.now();
     s.closePrice = exitPrice;
@@ -1126,10 +1431,11 @@ export class TradingEngine {
         ? ((exitPrice - s.price) / s.price) * 100
         : ((s.price - exitPrice) / s.price) * 100;
     s.realizedPct = rawPct;
-    const riskAbs = Math.abs(s.price - s.sl);
+    const riskAbs =
+      s.initialRisk && s.initialRisk > 0 ? s.initialRisk : Math.abs(s.price - (s.initialSl ?? s.sl));
     s.realizedR =
       riskAbs > 0
-        ? ((s.direction === 'buy' ? exitPrice - s.price : s.price - exitPrice) / riskAbs)
+        ? (s.direction === 'buy' ? exitPrice - s.price : s.price - exitPrice) / riskAbs
         : status === 'tp'
           ? s.rrRatio
           : -1;
@@ -1150,6 +1456,20 @@ export class TradingEngine {
         'danger',
         `${formatPercent(rawPct)} (${s.realizedR.toFixed(2)}R)`
       );
+    } else if (exitTag === 'trailing') {
+      audioEngine.play('tp');
+      this.lastFlash = { type: 'tp', ts: Date.now() };
+      this.notify(
+        `TRAILING KÂR KİLİDİ · ${s.symbol}`,
+        'success',
+        `${formatPercent(rawPct)} (${s.realizedR >= 0 ? '+' : ''}${s.realizedR.toFixed(2)}R)`
+      );
+    } else if (exitTag === 'breakeven') {
+      this.notify(
+        `BREAKEVEN KAPANIŞ · ${s.symbol}`,
+        'info',
+        `${formatPercent(rawPct)} (${s.realizedR >= 0 ? '+' : ''}${s.realizedR.toFixed(2)}R)`
+      );
     } else {
       this.notify(`Sinyal kapatıldı · ${s.symbol}`, 'info', `${formatPercent(rawPct)}`);
     }
@@ -1168,7 +1488,9 @@ export class TradingEngine {
             : sig.price;
     this.finalizeSignal(sig, status, exitPrice);
     this.persistSignal(sig);
+    const prevDriftEvents = this.stats.cusum.driftEvents;
     this.stats = computePerformanceStats(this.signals);
+    this.checkCusumDriftAlert(prevDriftEvents);
     this.emitNow();
   }
 
@@ -1182,12 +1504,17 @@ export class TradingEngine {
   }
 
   public updateSettings(next: TradingSettings, persist = true): void {
+    const wasConfirming = this.settings.candleCloseConfirm;
     this.settings = {
       ...next,
       params: { ...next.params },
       cooldowns: { ...next.cooldowns },
+      breakevenTrailing: { ...next.breakevenTrailing },
       activeStrategies: { ...next.activeStrategies },
     };
+    if (wasConfirming && !this.settings.candleCloseConfirm) {
+      this.pendingSignals = [];
+    }
     audioEngine.setEnabled(this.settings.soundEnabled);
     if (persist) {
       this.saveSettings();
@@ -1223,6 +1550,8 @@ export class TradingEngine {
     this.settings = createDefaultSettings();
     audioEngine.setEnabled(this.settings.soundEnabled);
     this.signals = [];
+    this.pendingSignals = [];
+    this.confirmationStats = { confirmed: 0, rejected: 0 };
     this.stats = computePerformanceStats([]);
     this.confluenceEngine.reset();
     for (const k of ALL_STRATEGY_KEYS) this.strategies[k].reset();
@@ -1254,6 +1583,7 @@ export class TradingEngine {
       ...saved,
       params: { ...defaults.params, ...(saved.params ?? {}) },
       cooldowns: { ...defaults.cooldowns, ...(saved.cooldowns ?? {}) },
+      breakevenTrailing: { ...defaults.breakevenTrailing, ...(saved.breakevenTrailing ?? {}) },
       activeStrategies: { ...defaults.activeStrategies, ...(saved.activeStrategies ?? {}) },
     };
   }

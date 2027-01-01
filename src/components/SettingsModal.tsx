@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { X, Volume2, VolumeX, Trash2, RotateCcw, Save, Database, Download } from 'lucide-react';
 import type {
+  ConfirmationStats,
   PerformanceStats,
   SignalStatus,
   StrategyKey,
@@ -23,6 +24,7 @@ interface SettingsModalProps {
   onResetAll: () => void;
   onManualMarkSignal: (id: string, status: SignalStatus) => void;
   storageStats?: StorageStats | null;
+  confirmationStats?: ConfirmationStats;
   onExportBackup?: () => Promise<void> | void;
 }
 
@@ -45,6 +47,7 @@ export function SettingsModal({
   onResetAll,
   onManualMarkSignal,
   storageStats,
+  confirmationStats,
   onExportBackup,
 }: SettingsModalProps) {
   const [draft, setDraft] = useState<TradingSettings>(settings);
@@ -58,6 +61,7 @@ export function SettingsModal({
         ...settings,
         params: { ...settings.params },
         cooldowns: { ...settings.cooldowns },
+        breakevenTrailing: { ...settings.breakevenTrailing },
         activeStrategies: { ...settings.activeStrategies },
       });
       setConfirmClearSignals(false);
@@ -304,6 +308,62 @@ export function SettingsModal({
               />
               <span>Trend Rejim Filtresi (ADX ≥ 28 karşı-trend +2 puan ister)</span>
             </label>
+
+            <label className="flex items-center gap-2 text-[11px] text-[var(--text-main)] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={draft.candleCloseConfirm}
+                onChange={(e) =>
+                  setDraft((p) => ({ ...p, candleCloseConfirm: e.target.checked }))
+                }
+                className="accent-[var(--primary)] cursor-pointer"
+              />
+              <span className="flex-1">
+                Mum Kapanışı Teyit Sistemi (Sinyali mum kapanışında doğrula)
+                {confirmationStats &&
+                  confirmationStats.confirmed + confirmationStats.rejected > 0 && (
+                    <span className="ml-1.5 font-mono-tabular text-[10px] text-[var(--text-secondary)]">
+                      ({confirmationStats.confirmed} onay / {confirmationStats.rejected} ret)
+                    </span>
+                  )}
+              </span>
+            </label>
+
+            <label className="flex items-center gap-2 text-[11px] text-[var(--text-main)] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={draft.spoofDetectorEnabled}
+                onChange={(e) =>
+                  setDraft((p) => ({ ...p, spoofDetectorEnabled: e.target.checked }))
+                }
+                className="accent-[var(--primary)] cursor-pointer"
+              />
+              <span>Spoof Detector (Gerçek trade/duvar karşılaştırmalı sahte emir tespiti)</span>
+            </label>
+
+            <label className="flex items-center gap-2 text-[11px] text-[var(--text-main)] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={draft.cusumDriftEnabled}
+                onChange={(e) =>
+                  setDraft((p) => ({ ...p, cusumDriftEnabled: e.target.checked }))
+                }
+                className="accent-[var(--primary)] cursor-pointer"
+              />
+              <span>CUSUM Drift Detector (R-çarpanı istatistiksel sapma alarmı)</span>
+            </label>
+
+            <label className="flex items-center gap-2 text-[11px] text-[var(--text-main)] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={draft.anomalyScannerEnabled}
+                onChange={(e) =>
+                  setDraft((p) => ({ ...p, anomalyScannerEnabled: e.target.checked }))
+                }
+                className="accent-[var(--primary)] cursor-pointer"
+              />
+              <span>Piyasa Manipülasyon / Anomali Tarayıcı (Hacim, Şok, Wash, Stop-Hunt)</span>
+            </label>
           </section>
 
           {/* Cooldowns */}
@@ -357,8 +417,58 @@ export function SettingsModal({
               </div>
 
               <div>
+                <label htmlFor="cd-opp" className="block text-[11px] text-[var(--text-secondary)] mb-1">
+                  Ters Yön Cooldown (ms)
+                </label>
+                <input
+                  id="cd-opp"
+                  type="number"
+                  min={0}
+                  step={500}
+                  value={draft.cooldowns.oppositeDirectionMs}
+                  onChange={(e) =>
+                    setDraft((p) => ({
+                      ...p,
+                      cooldowns: {
+                        ...p.cooldowns,
+                        oppositeDirectionMs: Math.max(0, parseInt(e.target.value, 10) || 0),
+                      },
+                    }))
+                  }
+                  className="term-input w-full"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="cd-hys" className="block text-[11px] text-[var(--text-secondary)] mb-1">
+                  Ters Yön Histerezis (+Puan)
+                </label>
+                <input
+                  id="cd-hys"
+                  type="number"
+                  min={0}
+                  max={8}
+                  step={1}
+                  value={draft.cooldowns.reverseHysteresisPoints}
+                  onChange={(e) =>
+                    setDraft((p) => ({
+                      ...p,
+                      cooldowns: {
+                        ...p.cooldowns,
+                        reverseHysteresisPoints: Math.max(
+                          0,
+                          Math.min(8, parseInt(e.target.value, 10) || 0)
+                        ),
+                      },
+                    }))
+                  }
+                  className="term-input w-full"
+                />
+              </div>
+
+              <div>
                 <label htmlFor="cd-proposal" className="block text-[11px] text-[var(--text-secondary)] mb-1">
-                  Teklif Zaman Penceresi (ms)
+                  Proposal Timeout (ms)
                 </label>
                 <input
                   id="cd-proposal"
@@ -371,7 +481,7 @@ export function SettingsModal({
                       ...p,
                       cooldowns: {
                         ...p.cooldowns,
-                        proposalTimeoutMs: Math.max(500, parseInt(e.target.value, 10) || 3000),
+                        proposalTimeoutMs: Math.max(500, parseInt(e.target.value, 10) || 4000),
                       },
                     }))
                   }
@@ -400,6 +510,98 @@ export function SettingsModal({
                   }
                   className="term-input w-full"
                 />
+              </div>
+            </div>
+
+            <div className="pt-2 border-t border-[var(--border)] space-y-2">
+              <label className="flex items-center gap-2 text-[11px] font-semibold text-[var(--text-main)] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={draft.breakevenTrailing.enabled}
+                  onChange={(e) =>
+                    setDraft((p) => ({
+                      ...p,
+                      breakevenTrailing: { ...p.breakevenTrailing, enabled: e.target.checked },
+                    }))
+                  }
+                  className="accent-[var(--primary)] cursor-pointer"
+                />
+                <span>Otomatik Breakeven &amp; Trailing Stop</span>
+              </label>
+
+              <div className="grid grid-cols-3 gap-2">
+                <div>
+                  <label htmlFor="bt-be-r" className="block text-[10px] text-[var(--text-secondary)] mb-1">
+                    BE Eşik (R)
+                  </label>
+                  <input
+                    id="bt-be-r"
+                    type="number"
+                    min={0.2}
+                    max={5}
+                    step={0.1}
+                    disabled={!draft.breakevenTrailing.enabled}
+                    value={draft.breakevenTrailing.beAtR}
+                    onChange={(e) =>
+                      setDraft((p) => ({
+                        ...p,
+                        breakevenTrailing: {
+                          ...p.breakevenTrailing,
+                          beAtR: Math.max(0.2, parseFloat(e.target.value) || 0.8),
+                        },
+                      }))
+                    }
+                    className="term-input w-full"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="bt-trail-after" className="block text-[10px] text-[var(--text-secondary)] mb-1">
+                    Trail Başlangıç (R)
+                  </label>
+                  <input
+                    id="bt-trail-after"
+                    type="number"
+                    min={0.5}
+                    max={10}
+                    step={0.1}
+                    disabled={!draft.breakevenTrailing.enabled}
+                    value={draft.breakevenTrailing.trailAfterR}
+                    onChange={(e) =>
+                      setDraft((p) => ({
+                        ...p,
+                        breakevenTrailing: {
+                          ...p.breakevenTrailing,
+                          trailAfterR: Math.max(0.5, parseFloat(e.target.value) || 1.5),
+                        },
+                      }))
+                    }
+                    className="term-input w-full"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="bt-trail-to" className="block text-[10px] text-[var(--text-secondary)] mb-1">
+                    Trail Kilit (R)
+                  </label>
+                  <input
+                    id="bt-trail-to"
+                    type="number"
+                    min={0.1}
+                    max={8}
+                    step={0.1}
+                    disabled={!draft.breakevenTrailing.enabled}
+                    value={draft.breakevenTrailing.trailToR}
+                    onChange={(e) =>
+                      setDraft((p) => ({
+                        ...p,
+                        breakevenTrailing: {
+                          ...p.breakevenTrailing,
+                          trailToR: Math.max(0.1, parseFloat(e.target.value) || 0.5),
+                        },
+                      }))
+                    }
+                    className="term-input w-full"
+                  />
+                </div>
               </div>
             </div>
           </section>
@@ -632,6 +834,62 @@ export function SettingsModal({
                   </span>
                 </div>
               </div>
+            </div>
+
+            {/* Live CUSUM Drift Readout */}
+            <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 rounded border border-[var(--border)] bg-[var(--input-bg)] font-mono-tabular text-[11px]">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                <span className="text-[var(--text-secondary)]">
+                  CUSUM Drift:{' '}
+                  <strong
+                    style={{
+                      color:
+                        stats.cusum.status === 'negative_drift'
+                          ? 'var(--negative)'
+                          : stats.cusum.status === 'positive_drift'
+                            ? 'var(--positive)'
+                            : stats.cusum.status === 'stable'
+                              ? 'var(--primary)'
+                              : 'var(--text-muted)',
+                    }}
+                  >
+                    {stats.cusum.status === 'negative_drift'
+                      ? 'Negatif Sapma'
+                      : stats.cusum.status === 'positive_drift'
+                        ? 'Pozitif Rejim'
+                        : stats.cusum.status === 'stable'
+                          ? 'Stabil'
+                          : `Yetersiz Veri (${stats.cusum.sampleSize}/${stats.cusum.minSamples})`}
+                  </strong>
+                </span>
+                {stats.cusum.status !== 'insufficient' && (
+                  <>
+                    <span className="text-[var(--text-secondary)]">
+                      C⁺/C⁻:{' '}
+                      <strong className="text-[var(--text-main)]">
+                        {stats.cusum.cPlus.toFixed(2)} / {stats.cusum.cMinus.toFixed(2)}
+                      </strong>{' '}
+                      <span className="text-[var(--text-muted)]">
+                        (H:{stats.cusum.thresholdH.toFixed(2)}R)
+                      </span>
+                    </span>
+                    <span className="text-[var(--text-secondary)]">
+                      Taban→Son:{' '}
+                      <strong className="text-[var(--text-main)]">
+                        {stats.cusum.baselineMeanR >= 0 ? '+' : ''}
+                        {stats.cusum.baselineMeanR.toFixed(2)}R →{' '}
+                        {stats.cusum.recentMeanR >= 0 ? '+' : ''}
+                        {stats.cusum.recentMeanR.toFixed(2)}R
+                      </strong>
+                    </span>
+                  </>
+                )}
+              </div>
+              {stats.cusum.driftEvents > 0 && (
+                <span className="text-[10px] text-[var(--neutral)]">
+                  {stats.cusum.driftEvents} sapma olayı
+                </span>
+              )}
             </div>
 
             {/* Table */}

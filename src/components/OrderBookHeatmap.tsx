@@ -1,8 +1,10 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import type {
   HeatmapSnapshot,
+  MarketAnomalyReport,
   OrderBook,
   OrderBookMicrostructure,
+  SpoofEvent,
   ThemeMode,
 } from '../types/trading';
 import { formatCompactNumber, formatOrderQty, formatPrice, getDecimalPlaces } from '../lib/formatters';
@@ -14,6 +16,8 @@ export interface OrderBookHeatmapHandle {
 interface OrderBookHeatmapProps {
   theme: ThemeMode;
   microstructure: OrderBookMicrostructure | null;
+  recentSpoofs?: SpoofEvent[];
+  anomalyReport?: MarketAnomalyReport;
   visible: boolean;
   fullHeight: boolean;
   currentPrice: number;
@@ -30,7 +34,10 @@ function hexToRgb(hex: string): [number, number, number] {
 }
 
 export const OrderBookHeatmap = forwardRef<OrderBookHeatmapHandle, OrderBookHeatmapProps>(
-  function OrderBookHeatmap({ theme, microstructure, visible, fullHeight, currentPrice }, ref) {
+  function OrderBookHeatmap(
+    { theme, microstructure, recentSpoofs = [], anomalyReport, visible, fullHeight, currentPrice },
+    ref
+  ) {
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
     const dataRef = useRef<{
       book: OrderBook;
@@ -435,6 +442,48 @@ export const OrderBookHeatmap = forwardRef<OrderBookHeatmapHandle, OrderBookHeat
                         microstructure.walls.reduce((s, w) => s + w.notionalUsd, 0)
                       )}
                       )
+                    </span>
+                  </>
+                )}
+                {recentSpoofs.length > 0 && (() => {
+                  const latest = recentSpoofs[0];
+                  return (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span
+                        className="font-semibold"
+                        style={{
+                          color: latest.side === 'bid' ? 'var(--negative)' : 'var(--positive)',
+                        }}
+                        title={`Son spoof: ${latest.side === 'bid' ? 'ALIŞ' : 'SATIŞ'} duvarı $${Math.round(latest.pulledNotionalUsd / 1000)}K @ ${formatPrice(latest.price)} · %${Math.round(latest.fillRatio * 100)} doldu (${(latest.lifetimeMs / 1000).toFixed(1)}s)`}
+                      >
+                        Spoof: {latest.side === 'bid' ? 'Alış' : 'Satış'} -$
+                        {formatCompactNumber(latest.pulledNotionalUsd)}
+                      </span>
+                    </>
+                  );
+                })()}
+                {anomalyReport && anomalyReport.riskScore >= 25 && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span
+                      className="font-semibold"
+                      style={{
+                        color:
+                          anomalyReport.level === 'critical'
+                            ? 'var(--negative)'
+                            : 'var(--neutral)',
+                      }}
+                      title={
+                        anomalyReport.recent.length > 0
+                          ? anomalyReport.recent
+                              .map((a) => `${a.title}: ${a.detail}`)
+                              .join(' | ')
+                          : `Anomali Risk Skoru: ${anomalyReport.riskScore}/100`
+                      }
+                    >
+                      Anomali: {anomalyReport.riskScore}/100
+                      {anomalyReport.recent[0] ? ` (${anomalyReport.recent[0].title})` : ''}
                     </span>
                   </>
                 )}

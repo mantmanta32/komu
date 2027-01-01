@@ -42,6 +42,45 @@ export interface WallInfo {
   distancePct: number;
 }
 
+export interface SpoofEvent {
+  id: string;
+  timestamp: number;
+  symbol: string;
+  side: 'bid' | 'ask';
+  expectedDirection: 'up' | 'down'; // bid spoof pulled -> down, ask spoof pulled -> up
+  price: number;
+  pulledQty: number;
+  pulledNotionalUsd: number;
+  fillRatio: number; // 0..1 actual @trade fill ratio vs removed quantity
+  lifetimeMs: number;
+  distancePct: number;
+}
+
+export type AnomalyType =
+  | 'volume_spike'
+  | 'price_shock'
+  | 'wash_trading'
+  | 'stop_hunt'
+  | 'book_manipulation';
+
+export interface MarketAnomaly {
+  id: string;
+  timestamp: number;
+  symbol: string;
+  type: AnomalyType;
+  severity: 'low' | 'medium' | 'high';
+  title: string;
+  detail: string;
+  metricValue: number;
+}
+
+export interface MarketAnomalyReport {
+  riskScore: number; // 0..100
+  level: 'normal' | 'elevated' | 'critical';
+  activeCount: number;
+  recent: MarketAnomaly[];
+}
+
 export interface LiquidityGap {
   side: 'bid' | 'ask';
   fromPrice: number;
@@ -200,7 +239,9 @@ export type StrategyKey =
   | 'superTrend'
   | 'cvdAbsorption'
   | 'emaRibbonSqueeze'
-  | 'fundingRateReversal';
+  | 'fundingRateReversal'
+  | 'candleCharacter'
+  | 'volatilityBreakout';
 
 export interface StrategyMeta {
   key: StrategyKey;
@@ -243,7 +284,30 @@ export interface TradingSignal {
   realizedR?: number;
   mfePct: number; // Max favorable excursion %
   maePct: number; // Max adverse excursion %
+  initialSl?: number;
+  initialRisk?: number;
+  beDone?: boolean;
+  trailingStage?: number; // 0 = initial, 1 = breakeven, 2 = trailing lock
   note?: string;
+}
+
+export interface PendingSignal {
+  id: string;
+  createdAt: number;
+  candleTime: number;
+  symbol: string;
+  timeframe: Timeframe;
+  feed: FeedSource;
+  direction: SignalDirection;
+  signalPrice: number;
+  score: number;
+  proposals: StrategyProposal[];
+  reason: string;
+}
+
+export interface ConfirmationStats {
+  confirmed: number;
+  rejected: number;
 }
 
 export interface StrategyAttribution {
@@ -255,6 +319,19 @@ export interface StrategyAttribution {
   closed: number;
   winRate: number;
   avgR: number;
+}
+
+export interface CUSUMDriftState {
+  status: 'insufficient' | 'stable' | 'negative_drift' | 'positive_drift';
+  sampleSize: number;
+  minSamples: number;
+  baselineMeanR: number;
+  recentMeanR: number;
+  cPlus: number;
+  cMinus: number;
+  thresholdH: number;
+  driftEvents: number;
+  lastDriftAt: number | null;
 }
 
 export interface PerformanceStats {
@@ -275,6 +352,7 @@ export interface PerformanceStats {
   currentStreak: number; // positive = win streak, negative = loss streak
   bestWinStreak: number;
   attributions: StrategyAttribution[];
+  cusum: CUSUMDriftState;
 }
 
 export interface TradingSettings {
@@ -290,10 +368,22 @@ export interface TradingSettings {
   cooldowns: {
     signalMs: number;
     sameDirectionMs: number;
+    oppositeDirectionMs: number;
+    reverseHysteresisPoints: number;
     proposalTimeoutMs: number;
     strategyProposalMs: number;
   };
   trendRegimeFilter: boolean;
+  candleCloseConfirm: boolean;
+  spoofDetectorEnabled: boolean;
+  cusumDriftEnabled: boolean;
+  anomalyScannerEnabled: boolean;
+  breakevenTrailing: {
+    enabled: boolean;
+    beAtR: number;
+    trailAfterR: number;
+    trailToR: number;
+  };
   soundEnabled: boolean;
   activeStrategies: Record<StrategyKey, boolean>;
 }
@@ -319,10 +409,17 @@ export interface ConfluenceState {
   buyScore: number;
   sellScore: number;
   threshold: number;
+  buyThreshold: number;
+  sellThreshold: number;
+  lastSignalDirection: SignalDirection | null;
+  reverseHysteresisPoints: number;
   proposals: StrategyProposal[];
+  proposalExpiresInMs: number;
   globalCooldownRemainingMs: number;
   buyCooldownRemainingMs: number;
   sellCooldownRemainingMs: number;
+  buyOppositeCooldownRemainingMs: number;
+  sellOppositeCooldownRemainingMs: number;
 }
 
 export interface EngineSnapshot {
@@ -335,9 +432,13 @@ export interface EngineSnapshot {
   marketData: MarketData;
   orderBook: OrderBook;
   microstructure: OrderBookMicrostructure | null;
+  recentSpoofs: SpoofEvent[];
+  anomalyReport: MarketAnomalyReport;
   indicators: IndicatorSnapshot;
   orderFlow: OrderFlowStats;
   confluence: ConfluenceState;
+  pendingSignals: PendingSignal[];
+  confirmationStats: ConfirmationStats;
   signals: TradingSignal[];
   stats: PerformanceStats;
   settings: TradingSettings;

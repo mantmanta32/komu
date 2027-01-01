@@ -1,5 +1,6 @@
 import type {
   Candle,
+  CUSUMDriftState,
   IndicatorSnapshot,
   LiquidityGap,
   OrderBook,
@@ -942,6 +943,9 @@ export function computePerformanceStats(signals: TradingSignal[]): PerformanceSt
     }))
     .sort((a, b) => b.total - a.total || b.winRate - a.winRate);
 
+  const closedTimestamps = closedSignals.map((s) => s.closedAt ?? s.timestamp);
+  const cusum = computeCUSUMDrift(returnsR, closedTimestamps);
+
   return {
     total: signals.length,
     active: activeSignals.length,
@@ -960,5 +964,93 @@ export function computePerformanceStats(signals: TradingSignal[]): PerformanceSt
     currentStreak,
     bestWinStreak,
     attributions,
+    cusum,
+  };
+}
+
+/**
+ * Two-sided Page's CUSUM Drift Detector over chronological closed trade R-multiples.
+ * Uses empirical baseline mean/std (with floor σ >= 0.25R), slack k = 0.5σ, and decision threshold h = 4.0σ.
+ * Detects statistically significant negative performance decay (C⁻ > h) or positive regime shift (C⁺ > h).
+ */
+export function computeCUSUMDrift(
+  returnsR: number[],
+  timestamps: number[] = []
+): CUSUMDriftState {
+  const minSamples = 10;
+  const n = returnsR.length;
+  if (n < minSamples) {
+    const partialMean = n > 0 ? returnsR.reduce((a, b) => a + b, 0) / n : 0;
+    return {
+      status: 'insufficient',
+      sampleSize: n,
+      minSamples,
+      baselineMeanR: partialMean,
+      recentMeanR: partialMean,
+      cPlus: 0,
+      cMinus: 0,
+      thresholdH: 1,
+      driftEvents: 0,
+      lastDriftAt: null,
+    };
+  }
+
+  const baselineCount = Math.min(20, Math.max(6, Math.floor(n * 0.5)));
+  const baseline = returnsR.slice(0, baselineCount);
+  const baselineMeanR = baseline.reduce((a, b) => a + b, 0) / baseline.length;
+  const baselineStd = Math.max(0.25, calculateStdDev(baseline, true));
+
+  const k = 0.5 * baselineStd;
+  const thresholdH = 4.0 * baselineStd;
+
+  let cPlus = 0;
+  let cMinus = 0;
+  let driftEvents = 0;
+  let lastDriftAt: number | null = null;
+  let lastDriftType: 'negative_drift' | 'positive_drift' | null = null;
+
+  for (let i = baselineCount; i < n; i++) {
+    const r = returnsR[i];
+    if (!Number.isFinite(r)) continue;
+    cPlus = Math.max(0, cPlus + (r - baselineMeanR) - k);
+    cMinus = Math.max(0, cMinus + (baselineMeanR - r) - k);
+
+    if (cMinus > thresholdH) {
+      driftEvents++;
+      lastDriftAt = timestamps[i] ?? null;
+      lastDriftType = 'negative_drift';
+      cMinus = 0;
+      cPlus = 0;
+    } else if (cPlus > thresholdH) {
+      driftEvents++;
+      lastDriftAt = timestamps[i] ?? null;
+      lastDriftType = 'positive_drift';
+      cPlus = 0;
+      cMinus = 0;
+    }
+  }
+
+  const recentSlice = returnsR.slice(-Math.min(10, n));
+  const recentMeanR = recentSlice.reduce((a, b) => a + b, 0) / recentSlice.length;
+
+  // Report active drift when current statistic is elevated (>=0.85h) or last trade crossed threshold
+  const status: CUSUMDriftState['status'] =
+    cMinus >= thresholdH * 0.85 || (lastDriftType === 'negative_drift' && lastDriftAt === timestamps[n - 1])
+      ? 'negative_drift'
+      : cPlus >= thresholdH * 0.85 || (lastDriftType === 'positive_drift' && lastDriftAt === timestamps[n - 1])
+        ? 'positive_drift'
+        : 'stable';
+
+  return {
+    status,
+    sampleSize: n,
+    minSamples,
+    baselineMeanR,
+    recentMeanR,
+    cPlus,
+    cMinus,
+    thresholdH,
+    driftEvents,
+    lastDriftAt,
   };
 }
