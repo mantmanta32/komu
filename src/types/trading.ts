@@ -86,7 +86,12 @@ export interface MarketData {
   low24h?: number;
   btcPrice: number;
   fundingRate?: number;
+  fundingRatePrev?: number;
+  fundingRateHistory?: number[];
   markPrice?: number;
+  indexPrice?: number;
+  basisPct?: number;
+  nextFundingTime?: number;
   openInterest?: number;
   openInterestUsd?: number;
 }
@@ -194,7 +199,8 @@ export type StrategyKey =
   | 'vwapReversion'
   | 'superTrend'
   | 'cvdAbsorption'
-  | 'emaRibbonSqueeze';
+  | 'emaRibbonSqueeze'
+  | 'fundingRateReversal';
 
 export interface StrategyMeta {
   key: StrategyKey;

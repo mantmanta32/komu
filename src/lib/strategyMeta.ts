@@ -145,6 +145,14 @@ export const STRATEGY_METADATA: StrategyMeta[] = [
     defaultWeight: 4,
     defaultActive: true,
   },
+  {
+    key: 'fundingRateReversal',
+    displayName: 'Funding Rate Reversal',
+    category: 'Mean Reversion',
+    shortDesc: 'Aşırı fonlama oranı + tarihsel Z-skoru, basis ve CVD dönüş teyidi',
+    defaultWeight: 5,
+    defaultActive: true,
+  },
 ];
 
 export const STRATEGY_METADATA_MAP: Record<StrategyKey, StrategyMeta> = STRATEGY_METADATA.reduce(

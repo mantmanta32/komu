@@ -34,7 +34,10 @@ export interface InitialMarketFetchResult {
   feedSource: FeedSource;
   btcPrice: number;
   fundingRate?: number;
+  fundingRateHistory?: number[];
   markPrice?: number;
+  indexPrice?: number;
+  nextFundingTime?: number;
   openInterest?: number;
   tickerPrice?: number;
   change24h?: number;
@@ -70,7 +73,10 @@ export async function fetchInitialMarketData(
 
       let btcPrice = sym === 'BTCUSDT' ? candles[candles.length - 1].close : 0;
       let fundingRate: number | undefined;
+      let fundingRateHistory: number[] | undefined;
       let markPrice: number | undefined;
+      let indexPrice: number | undefined;
+      let nextFundingTime: number | undefined;
       let openInterest: number | undefined;
       let tickerPrice: number | undefined = candles[candles.length - 1].close;
       let change24h: number | undefined;
@@ -104,15 +110,36 @@ export async function fetchInitialMarketData(
         );
       }
 
-      // Real Futures Funding Rate & Open Interest
+      // Real Futures Funding Rate, History, Index/Mark Price & Open Interest
       if (feed === 'FUTURES') {
         auxTasks.push(
           fetchWithTimeout(`${FUTURES_REST}/fapi/v1/premiumIndex?symbol=${sym}`, 6000)
             .then(async (r) => {
               if (!r.ok) return;
-              const d = (await r.json()) as { lastFundingRate?: string; markPrice?: string };
+              const d = (await r.json()) as {
+                lastFundingRate?: string;
+                markPrice?: string;
+                indexPrice?: string;
+                nextFundingTime?: number | string;
+              };
               if (d.lastFundingRate !== undefined) fundingRate = parseFloat(d.lastFundingRate) * 100;
               if (d.markPrice !== undefined) markPrice = parseFloat(d.markPrice);
+              if (d.indexPrice !== undefined) indexPrice = parseFloat(d.indexPrice);
+              if (d.nextFundingTime !== undefined) nextFundingTime = Number(d.nextFundingTime);
+            })
+            .catch(() => undefined)
+        );
+        auxTasks.push(
+          fetchWithTimeout(`${FUTURES_REST}/fapi/v1/fundingRate?symbol=${sym}&limit=30`, 6000)
+            .then(async (r) => {
+              if (!r.ok) return;
+              const rows = (await r.json()) as Array<{ fundingRate?: string }>;
+              if (Array.isArray(rows) && rows.length > 0) {
+                const parsed = rows
+                  .map((row) => parseFloat(String(row.fundingRate ?? '')) * 100)
+                  .filter(Number.isFinite);
+                if (parsed.length > 0) fundingRateHistory = parsed;
+              }
             })
             .catch(() => undefined)
         );
@@ -138,7 +165,10 @@ export async function fetchInitialMarketData(
         feedSource: feed,
         btcPrice,
         fundingRate,
+        fundingRateHistory,
         markPrice,
+        indexPrice,
+        nextFundingTime,
         openInterest,
         tickerPrice,
         change24h,
@@ -155,17 +185,32 @@ export async function fetchInitialMarketData(
 export async function fetchFuturesDerivatives(symbol: string): Promise<{
   fundingRate?: number;
   markPrice?: number;
+  indexPrice?: number;
+  nextFundingTime?: number;
   openInterest?: number;
 }> {
   const sym = symbol.toUpperCase();
-  const out: { fundingRate?: number; markPrice?: number; openInterest?: number } = {};
+  const out: {
+    fundingRate?: number;
+    markPrice?: number;
+    indexPrice?: number;
+    nextFundingTime?: number;
+    openInterest?: number;
+  } = {};
   await Promise.all([
     fetchWithTimeout(`${FUTURES_REST}/fapi/v1/premiumIndex?symbol=${sym}`, 5000)
       .then(async (r) => {
         if (!r.ok) return;
-        const d = (await r.json()) as { lastFundingRate?: string; markPrice?: string };
+        const d = (await r.json()) as {
+          lastFundingRate?: string;
+          markPrice?: string;
+          indexPrice?: string;
+          nextFundingTime?: number | string;
+        };
         if (d.lastFundingRate !== undefined) out.fundingRate = parseFloat(d.lastFundingRate) * 100;
         if (d.markPrice !== undefined) out.markPrice = parseFloat(d.markPrice);
+        if (d.indexPrice !== undefined) out.indexPrice = parseFloat(d.indexPrice);
+        if (d.nextFundingTime !== undefined) out.nextFundingTime = Number(d.nextFundingTime);
       })
       .catch(() => undefined),
     fetchWithTimeout(`${FUTURES_REST}/fapi/v1/openInterest?symbol=${sym}`, 5000)
@@ -177,6 +222,28 @@ export async function fetchFuturesDerivatives(symbol: string): Promise<{
       .catch(() => undefined),
   ]);
   return out;
+}
+
+export async function fetchFundingRateHistory(
+  symbol: string,
+  limit = 30
+): Promise<number[] | undefined> {
+  const sym = symbol.toUpperCase();
+  try {
+    const r = await fetchWithTimeout(
+      `${FUTURES_REST}/fapi/v1/fundingRate?symbol=${sym}&limit=${limit}`,
+      6000
+    );
+    if (!r.ok) return undefined;
+    const rows = (await r.json()) as Array<{ fundingRate?: string }>;
+    if (!Array.isArray(rows) || rows.length === 0) return undefined;
+    const parsed = rows
+      .map((row) => parseFloat(String(row.fundingRate ?? '')) * 100)
+      .filter(Number.isFinite);
+    return parsed.length > 0 ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export function buildCombinedStreamUrl(

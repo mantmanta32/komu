@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { X, Volume2, VolumeX, Trash2, RotateCcw, Save } from 'lucide-react';
+import { X, Volume2, VolumeX, Trash2, RotateCcw, Save, Database, Download } from 'lucide-react';
 import type {
   PerformanceStats,
   SignalStatus,
@@ -7,6 +7,7 @@ import type {
   TradingSettings,
   TradingSignal,
 } from '../types/trading';
+import type { StorageStats } from '../lib/storageDb';
 import { ALL_STRATEGY_KEYS, STRATEGY_METADATA } from '../lib/strategyMeta';
 import { formatPercent, formatPrice, formatTime } from '../lib/formatters';
 
@@ -21,6 +22,8 @@ interface SettingsModalProps {
   onClearSignals: () => void;
   onResetAll: () => void;
   onManualMarkSignal: (id: string, status: SignalStatus) => void;
+  storageStats?: StorageStats | null;
+  onExportBackup?: () => Promise<void> | void;
 }
 
 const CATEGORIES: Array<'Order Flow' | 'Market Structure' | 'Mean Reversion' | 'Momentum'> = [
@@ -41,10 +44,13 @@ export function SettingsModal({
   onClearSignals,
   onResetAll,
   onManualMarkSignal,
+  storageStats,
+  onExportBackup,
 }: SettingsModalProps) {
   const [draft, setDraft] = useState<TradingSettings>(settings);
   const [confirmClearSignals, setConfirmClearSignals] = useState(false);
   const [confirmResetAll, setConfirmResetAll] = useState(false);
+  const [exporting, setExporting] = useState(false);
 
   useEffect(() => {
     if (open) {
@@ -402,7 +408,7 @@ export function SettingsModal({
           <section className="md:col-span-2 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-[var(--border)]">
               <h3 className="text-[12px] font-bold text-[var(--text-main)]">
-                Aktif Stratejiler (18 Kantitatif Motor)
+                Aktif Stratejiler ({ALL_STRATEGY_KEYS.length} Kantitatif Motor)
               </h3>
               <div className="flex items-center gap-1.5">
                 <button type="button" onClick={() => handleBulkStrategies('all')} className="term-btn py-0.5 px-2 text-[10px]">
@@ -506,6 +512,61 @@ export function SettingsModal({
                   </button>
                 )}
               </div>
+            </div>
+
+            {/* IndexedDB Persistent Storage Bar */}
+            <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded border border-[var(--border)] bg-[var(--input-bg)] font-mono-tabular text-[11px]">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 min-w-0">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--text-main)]">
+                  <Database
+                    size={12}
+                    style={{
+                      color: storageStats?.available ? 'var(--positive)' : 'var(--text-muted)',
+                    }}
+                  />
+                  {storageStats
+                    ? storageStats.available
+                      ? `IndexedDB · ${storageStats.dbName}`
+                      : 'Devre dışı (RAM)'
+                    : 'Depolama okunuyor...'}
+                </span>
+                {storageStats?.available && (
+                  <>
+                    <span className="text-[var(--text-secondary)]">
+                      Sinyal:{' '}
+                      <strong className="text-[var(--text-main)]">{storageStats.signalCount}</strong>
+                    </span>
+                    <span className="text-[var(--text-secondary)]">
+                      Bildirim:{' '}
+                      <strong className="text-[var(--text-main)]">
+                        {storageStats.notificationCount}
+                      </strong>
+                    </span>
+                    <span className="text-[var(--text-secondary)]">
+                      Log:{' '}
+                      <strong className="text-[var(--text-main)]">{storageStats.logCount}</strong>
+                    </span>
+                    {storageStats.estimatedUsageBytes !== null && (
+                      <span className="text-[var(--text-muted)]">
+                        {(storageStats.estimatedUsageBytes / (1024 * 1024)).toFixed(2)} MB
+                      </span>
+                    )}
+                  </>
+                )}
+              </div>
+              <button
+                type="button"
+                disabled={exporting || !onExportBackup || !storageStats?.available}
+                onClick={() => {
+                  if (!onExportBackup) return;
+                  setExporting(true);
+                  Promise.resolve(onExportBackup()).finally(() => setExporting(false));
+                }}
+                className="term-btn py-0.5 px-2 text-[10px] shrink-0"
+              >
+                <Download size={11} />
+                {exporting ? 'Aktarılıyor...' : 'JSON Yedek'}
+              </button>
             </div>
 
             {/* Quant Stats Grid */}

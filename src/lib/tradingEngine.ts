@@ -22,6 +22,7 @@ import type {
 import { audioEngine } from './audioEngine';
 import {
   buildCombinedStreamUrl,
+  fetchFundingRateHistory,
   fetchFuturesDerivatives,
   fetchInitialMarketData,
 } from './binanceService';
@@ -39,10 +40,11 @@ import {
   type StrategyContext,
 } from './strategies';
 import { ALL_STRATEGY_KEYS, STRATEGY_METADATA } from './strategyMeta';
+import { storageDb, type StorageStats } from './storageDb';
 
 const STORAGE_SETTINGS = 'utc_settings';
 const STORAGE_SIGNALS = 'utc_signals';
-const MAX_SIGNALS = 200;
+const MAX_SIGNALS = 5000;
 const MAX_HEATMAP_SNAPSHOTS = 140;
 
 function createDefaultSettings(): TradingSettings {
@@ -197,6 +199,74 @@ export class TradingEngine {
     this.signals = this.loadSignals();
     this.stats = computePerformanceStats(this.signals);
     this.strategies = createAllStrategies();
+    void this.hydrateFromDb();
+  }
+
+  private async hydrateFromDb(): Promise<void> {
+    if (!storageDb.isAvailable()) return;
+    try {
+      await storageDb.open();
+      const migration = await storageDb.migrateFromLocalStorageIfNeeded();
+
+      const [dbSettings, dbSignals] = await Promise.all([
+        storageDb.getSettings(),
+        storageDb.getAllSignals(),
+      ]);
+
+      let changed = false;
+
+      if (dbSettings) {
+        this.settings = this.mergeSettingsWithDefaults(dbSettings);
+        audioEngine.setEnabled(this.settings.soundEnabled);
+        changed = true;
+      }
+
+      if (dbSignals.length > 0) {
+        // Merge safely so any signals created before hydration completes are preserved
+        const byId = new Map<string, TradingSignal>();
+        for (const s of dbSignals) byId.set(s.id, s);
+        for (const s of this.signals) byId.set(s.id, s);
+        this.signals = Array.from(byId.values())
+          .sort((a, b) => b.timestamp - a.timestamp)
+          .slice(0, MAX_SIGNALS);
+        this.stats = computePerformanceStats(this.signals);
+        changed = true;
+      }
+
+      if (migration.migratedSettings || migration.migratedSignals > 0) {
+        void storageDb.addLog(
+          'info',
+          'Veriler IndexedDB veritabanına taşındı',
+          `Ayar: ${migration.migratedSettings ? 'Evet' : 'Hayır'} · Sinyal: ${migration.migratedSignals}`
+        );
+      }
+
+      if (changed) {
+        if (this.candles.length > 0) {
+          this.recalculateIndicators();
+        }
+        this.emitNow();
+      }
+    } catch {
+      // Keep running with in-memory state if IndexedDB fails
+    }
+  }
+
+  public async getStorageStats(): Promise<StorageStats> {
+    return storageDb.getStats();
+  }
+
+  public async exportBackupJson(): Promise<string> {
+    const backup = await storageDb.exportBackup();
+    return JSON.stringify(
+      {
+        ...backup,
+        settings: backup.settings ?? this.settings,
+        signals: backup.signals.length > 0 ? backup.signals : this.signals,
+      },
+      null,
+      2
+    );
   }
 
   public bindChartCallbacks(
@@ -263,13 +333,17 @@ export class TradingEngine {
   }
 
   private notify(message: string, type: ToastNotification['type'] = 'info', detail?: string): void {
-    this.onToast({
+    const toast: ToastNotification = {
       id: `toast_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       message,
       detail,
       type,
       timestamp: Date.now(),
-    });
+    };
+    this.onToast(toast);
+    void storageDb.addNotification(toast);
+    const level = type === 'danger' ? 'error' : type === 'warning' ? 'warn' : 'info';
+    void storageDb.addLog(level, message, detail);
   }
 
   public async start(): Promise<void> {
@@ -304,7 +378,18 @@ export class TradingEngine {
         volume24h: initial.volume24h ?? 0,
         btcPrice: initial.btcPrice,
         fundingRate: initial.fundingRate,
+        fundingRatePrev:
+          initial.fundingRateHistory && initial.fundingRateHistory.length >= 1
+            ? initial.fundingRateHistory[initial.fundingRateHistory.length - 1]
+            : undefined,
+        fundingRateHistory: initial.fundingRateHistory,
         markPrice: initial.markPrice,
+        indexPrice: initial.indexPrice,
+        basisPct:
+          initial.markPrice && initial.indexPrice && initial.indexPrice > 0
+            ? ((initial.markPrice - initial.indexPrice) / initial.indexPrice) * 100
+            : undefined,
+        nextFundingTime: initial.nextFundingTime,
         openInterest: initial.openInterest,
         openInterestUsd:
           initial.openInterest && (initial.tickerPrice ?? 0) > 0
@@ -513,9 +598,37 @@ export class TradingEngine {
 
   private async refreshDerivatives(): Promise<void> {
     if (!this.isRunning || this.feedSource !== 'FUTURES') return;
+    const prevFundingTime = this.marketData.nextFundingTime;
     const d = await fetchFuturesDerivatives(this.currentSymbol);
-    if (d.fundingRate !== undefined) this.marketData.fundingRate = d.fundingRate;
+    if (d.fundingRate !== undefined) {
+      if (this.marketData.fundingRate !== undefined && this.marketData.fundingRate !== d.fundingRate) {
+        this.marketData.fundingRatePrev = this.marketData.fundingRate;
+      }
+      this.marketData.fundingRate = d.fundingRate;
+    }
     if (d.markPrice !== undefined) this.marketData.markPrice = d.markPrice;
+    if (d.indexPrice !== undefined) this.marketData.indexPrice = d.indexPrice;
+    if (
+      this.marketData.markPrice !== undefined &&
+      this.marketData.indexPrice !== undefined &&
+      this.marketData.indexPrice > 0
+    ) {
+      this.marketData.basisPct =
+        ((this.marketData.markPrice - this.marketData.indexPrice) / this.marketData.indexPrice) * 100;
+    }
+    if (d.nextFundingTime !== undefined) {
+      this.marketData.nextFundingTime = d.nextFundingTime;
+      // Refresh historical settlements when a funding cycle rolls over or history is missing
+      if (
+        !this.marketData.fundingRateHistory ||
+        (prevFundingTime !== undefined && d.nextFundingTime > prevFundingTime)
+      ) {
+        const hist = await fetchFundingRateHistory(this.currentSymbol, 30);
+        if (hist && this.isRunning) {
+          this.marketData.fundingRateHistory = hist;
+        }
+      }
+    }
     if (d.openInterest !== undefined) {
       this.marketData.openInterest = d.openInterest;
       if (this.marketData.price > 0) {
@@ -939,7 +1052,7 @@ export class TradingEngine {
 
     this.signals.unshift(signal);
     if (this.signals.length > MAX_SIGNALS) this.signals.pop();
-    this.saveSignals();
+    this.persistSignal(signal);
     this.stats = computePerformanceStats(this.signals);
 
     const isWarTrigger = totalScore >= 8;
@@ -961,7 +1074,7 @@ export class TradingEngine {
 
   private checkAutoCloseSignals(livePrice: number): void {
     if (!livePrice || livePrice <= 0 || this.signals.length === 0) return;
-    let changed = false;
+    const changedSignals: TradingSignal[] = [];
 
     for (const s of this.signals) {
       if (s.status !== 'active' || s.symbol !== this.currentSymbol) continue;
@@ -977,24 +1090,28 @@ export class TradingEngine {
       if (s.direction === 'buy') {
         if (livePrice >= s.tp) {
           this.finalizeSignal(s, 'tp', livePrice);
-          changed = true;
+          changedSignals.push(s);
         } else if (livePrice <= s.sl) {
           this.finalizeSignal(s, 'sl', livePrice);
-          changed = true;
+          changedSignals.push(s);
         }
       } else {
         if (livePrice <= s.tp) {
           this.finalizeSignal(s, 'tp', livePrice);
-          changed = true;
+          changedSignals.push(s);
         } else if (livePrice >= s.sl) {
           this.finalizeSignal(s, 'sl', livePrice);
-          changed = true;
+          changedSignals.push(s);
         }
       }
     }
 
-    if (changed) {
-      this.saveSignals();
+    if (changedSignals.length > 0) {
+      if (storageDb.isAvailable()) {
+        void storageDb.putSignalsBulk(changedSignals);
+      } else {
+        this.saveSignals();
+      }
       this.stats = computePerformanceStats(this.signals);
       this.emitNow();
     }
@@ -1050,14 +1167,15 @@ export class TradingEngine {
             ? this.marketData.price
             : sig.price;
     this.finalizeSignal(sig, status, exitPrice);
-    this.saveSignals();
+    this.persistSignal(sig);
     this.stats = computePerformanceStats(this.signals);
     this.emitNow();
   }
 
   public clearAllSignals(): void {
     this.signals = [];
-    this.saveSignals();
+    localStorage.removeItem(STORAGE_SIGNALS);
+    void storageDb.clearSignals();
     this.stats = computePerformanceStats([]);
     this.notify('Tüm sinyal geçmişi silindi', 'info');
     this.emitNow();
@@ -1101,6 +1219,7 @@ export class TradingEngine {
   public resetAllSettingsAndData(): void {
     localStorage.removeItem(STORAGE_SETTINGS);
     localStorage.removeItem(STORAGE_SIGNALS);
+    void storageDb.clearAll();
     this.settings = createDefaultSettings();
     audioEngine.setEnabled(this.settings.soundEnabled);
     this.signals = [];
@@ -1128,7 +1247,22 @@ export class TradingEngine {
     }
   }
 
+  private mergeSettingsWithDefaults(saved: Partial<TradingSettings>): TradingSettings {
+    const defaults = createDefaultSettings();
+    return {
+      ...defaults,
+      ...saved,
+      params: { ...defaults.params, ...(saved.params ?? {}) },
+      cooldowns: { ...defaults.cooldowns, ...(saved.cooldowns ?? {}) },
+      activeStrategies: { ...defaults.activeStrategies, ...(saved.activeStrategies ?? {}) },
+    };
+  }
+
   private saveSettings(): void {
+    if (storageDb.isAvailable()) {
+      void storageDb.putSettings(this.settings);
+      return;
+    }
     try {
       localStorage.setItem(STORAGE_SETTINGS, JSON.stringify(this.settings));
     } catch {
@@ -1142,16 +1276,18 @@ export class TradingEngine {
       const raw = localStorage.getItem(STORAGE_SETTINGS);
       if (!raw) return defaults;
       const saved = JSON.parse(raw) as Partial<TradingSettings>;
-      return {
-        ...defaults,
-        ...saved,
-        params: { ...defaults.params, ...(saved.params ?? {}) },
-        cooldowns: { ...defaults.cooldowns, ...(saved.cooldowns ?? {}) },
-        activeStrategies: { ...defaults.activeStrategies, ...(saved.activeStrategies ?? {}) },
-      };
+      return this.mergeSettingsWithDefaults(saved);
     } catch {
       return defaults;
     }
+  }
+
+  private persistSignal(signal: TradingSignal): void {
+    if (storageDb.isAvailable()) {
+      void storageDb.putSignal(signal);
+      return;
+    }
+    this.saveSignals();
   }
 
   private saveSignals(): void {

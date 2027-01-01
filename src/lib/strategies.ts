@@ -674,6 +674,114 @@ export class EMARibbonSqueezeStrategy extends BaseStrategy {
   }
 }
 
+/**
+ * 19. Funding Rate Reversal — Extreme Futures funding crowding, historical Z-score,
+ *     mark/index basis stretch, settlement proximity, and exhaustion/flow reversal confirmation
+ */
+export class FundingRateReversalStrategy extends BaseStrategy {
+  constructor() {
+    super('fundingRateReversal');
+  }
+
+  public override periodicAnalyze(ctx: StrategyContext): void {
+    const md = ctx.marketData;
+    const fr = md.fundingRate;
+    if (fr === undefined || !Number.isFinite(fr)) return;
+
+    const c = ctx.candles;
+    if (c.length < 5) return;
+
+    const history = md.fundingRateHistory;
+    const hasHistory = Array.isArray(history) && history.length >= 5;
+    const frZ = hasHistory ? calculateZScore(fr, history) : null;
+
+    const prevFromHist =
+      hasHistory && history.length >= 2 ? history[history.length - 1] : undefined;
+    const frPrev = md.fundingRatePrev ?? prevFromHist;
+    const frDelta = frPrev !== undefined && Number.isFinite(frPrev) ? fr - frPrev : 0;
+
+    const basisPct =
+      md.basisPct !== undefined && Number.isFinite(md.basisPct)
+        ? md.basisPct
+        : md.markPrice && md.indexPrice && md.indexPrice > 0
+          ? ((md.markPrice - md.indexPrice) / md.indexPrice) * 100
+          : 0;
+
+    const minutesToFunding =
+      md.nextFundingTime && md.nextFundingTime > Date.now()
+        ? (md.nextFundingTime - Date.now()) / 60_000
+        : null;
+    const nearSettlement = minutesToFunding !== null && minutesToFunding <= 45;
+
+    const last = c[c.length - 1];
+    const prev = c[c.length - 2];
+    const range = Math.max(1e-12, last.high - last.low);
+    const upperWickRatio = (last.high - Math.max(last.open, last.close)) / range;
+    const lowerWickRatio = (Math.min(last.open, last.close) - last.low) / range;
+
+    const rsi = ctx.indicators.rsiLast;
+    const vwapZ = ctx.indicators.vwapZScore;
+    const of = ctx.orderFlow;
+
+    // 1. Extreme positive funding (overcrowded longs) -> SHORT reversal
+    const extremeLong = fr >= 0.05 || (fr >= 0.025 && frZ !== null && frZ >= 2.0);
+    const rapidLongFlip = frPrev !== undefined && frPrev >= 0.03 && frDelta <= -0.01 && last.close < last.open;
+    if (extremeLong || rapidLongFlip) {
+      const priceExhausted =
+        (rsi !== null && rsi >= 62) ||
+        (vwapZ !== null && vwapZ >= 1.5) ||
+        upperWickRatio >= 0.35 ||
+        (last.close < last.open && last.high >= prev.high);
+
+      const flowTurningBear = of.delta30s < 0 || of.sellRatio5s >= 0.54;
+      const rateCooling = frDelta < 0;
+      const basisStretched = basisPct >= 0.05;
+
+      if (rapidLongFlip || (priceExhausted && (flowTurningBear || rateCooling || basisStretched))) {
+        const isSevere = fr >= 0.08 || (frZ !== null && frZ >= 2.5) || (nearSettlement && flowTurningBear);
+        const zTag = frZ !== null ? `, Z:${frZ >= 0 ? '+' : ''}${frZ.toFixed(1)}` : '';
+        const basisTag = Math.abs(basisPct) >= 0.03 ? `, Basis:${basisPct >= 0 ? '+' : ''}${basisPct.toFixed(2)}%` : '';
+        const flipTag = rapidLongFlip ? ' [Dönüş]' : nearSettlement ? ' [Settlement]' : '';
+        this.emit(
+          ctx,
+          'sell',
+          `Aşırı +FR (${fr >= 0 ? '+' : ''}${fr.toFixed(4)}%${zTag}${basisTag})${flipTag} Long Çözülme`,
+          isSevere ? 5 : 4
+        );
+        return;
+      }
+    }
+
+    // 2. Extreme negative funding (overcrowded shorts) -> LONG reversal
+    const extremeShort = fr <= -0.04 || (fr <= -0.02 && frZ !== null && frZ <= -2.0);
+    const rapidShortFlip = frPrev !== undefined && frPrev <= -0.03 && frDelta >= 0.01 && last.close > last.open;
+    if (extremeShort || rapidShortFlip) {
+      const priceExhausted =
+        (rsi !== null && rsi <= 38) ||
+        (vwapZ !== null && vwapZ <= -1.5) ||
+        lowerWickRatio >= 0.35 ||
+        (last.close > last.open && last.low <= prev.low);
+
+      const flowTurningBull = of.delta30s > 0 || of.buyRatio5s >= 0.54;
+      const rateRising = frDelta > 0;
+      const basisDiscount = basisPct <= -0.05;
+
+      if (rapidShortFlip || (priceExhausted && (flowTurningBull || rateRising || basisDiscount))) {
+        const isSevere = fr <= -0.07 || (frZ !== null && frZ <= -2.5) || (nearSettlement && flowTurningBull);
+        const zTag = frZ !== null ? `, Z:${frZ >= 0 ? '+' : ''}${frZ.toFixed(1)}` : '';
+        const basisTag = Math.abs(basisPct) >= 0.03 ? `, Basis:${basisPct >= 0 ? '+' : ''}${basisPct.toFixed(2)}%` : '';
+        const flipTag = rapidShortFlip ? ' [Dönüş]' : nearSettlement ? ' [Settlement]' : '';
+        this.emit(
+          ctx,
+          'buy',
+          `Aşırı -FR (${fr.toFixed(4)}%${zTag}${basisTag})${flipTag} Short Squeeze`,
+          isSevere ? 5 : 4
+        );
+      }
+    }
+  }
+}
+
 export function createAllStrategies(): Record<StrategyKey, BaseStrategy> {
   return {
     wallBounce: new WallBounceStrategy(),
@@ -694,6 +802,7 @@ export function createAllStrategies(): Record<StrategyKey, BaseStrategy> {
     superTrend: new SuperTrendStrategy(),
     cvdAbsorption: new CVDAbsorptionStrategy(),
     emaRibbonSqueeze: new EMARibbonSqueezeStrategy(),
+    fundingRateReversal: new FundingRateReversalStrategy(),
   };
 }
 

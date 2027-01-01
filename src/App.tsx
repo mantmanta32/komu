@@ -20,6 +20,8 @@ import {
   type ToastNotification,
 } from './types/trading';
 import { TradingEngine } from './lib/tradingEngine';
+import type { StorageStats } from './lib/storageDb';
+import { ALL_STRATEGY_KEYS } from './lib/strategyMeta';
 import { formatCompactNumber, formatPercent, formatPrice } from './lib/formatters';
 import { LiveChart, type LiveChartHandle } from './components/LiveChart';
 import { OrderBookHeatmap, type OrderBookHeatmapHandle } from './components/OrderBookHeatmap';
@@ -52,6 +54,7 @@ export default function App() {
   const [showHeatmap, setShowHeatmap] = useState(true);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [signalsOpen, setSignalsOpen] = useState(false);
+  const [storageStats, setStorageStats] = useState<StorageStats | null>(null);
   const [focusedSignalId, setFocusedSignalId] = useState<string | null>(null);
   const [hiddenMarkerIds, setHiddenMarkerIds] = useState<Set<string>>(() => new Set());
   const [customSymbolInput, setCustomSymbolInput] = useState('');
@@ -164,6 +167,55 @@ export default function App() {
     });
   };
 
+  const refreshStorageStats = async () => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    try {
+      const next = await engine.getStorageStats();
+      setStorageStats(next);
+    } catch {
+      // ignore storage stats read errors
+    }
+  };
+
+  useEffect(() => {
+    if (settingsOpen) {
+      void refreshStorageStats();
+    }
+  }, [settingsOpen, snapshot?.signals.length]);
+
+  const handleExportBackup = async () => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    try {
+      const json = await engine.exportBackupJson();
+      const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const dateStr = new Date().toISOString().slice(0, 10);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `utc_backup_${dateStr}.json`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      pushToast({
+        id: `exp_${Date.now()}`,
+        message: 'IndexedDB yedeği indirildi',
+        detail: `utc_backup_${dateStr}.json`,
+        type: 'success',
+        timestamp: Date.now(),
+      });
+    } catch {
+      pushToast({
+        id: `exp_err_${Date.now()}`,
+        message: 'Yedek dışa aktarılamadı',
+        type: 'danger',
+        timestamp: Date.now(),
+      });
+    }
+  };
+
   const handleCustomSymbolSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const raw = customSymbolInput.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
@@ -216,7 +268,18 @@ export default function App() {
           {marketData.price > 0 ? formatPrice(marketData.price) : ''}
         </span>
         {marketData.fundingRate !== undefined && (
-          <span className="hidden md:inline text-[10px] text-[var(--text-secondary)]">
+          <span
+            className="hidden md:inline text-[10px] text-[var(--text-secondary)]"
+            title={
+              marketData.basisPct !== undefined
+                ? `Basis: ${marketData.basisPct >= 0 ? '+' : ''}${marketData.basisPct.toFixed(3)}%${
+                    marketData.fundingRateHistory?.length
+                      ? ` · ${marketData.fundingRateHistory.length} geçmiş fonlama`
+                      : ''
+                  }`
+                : 'Canlı Binance Futures Funding Rate'
+            }
+          >
             FR:{' '}
             <strong
               style={{
@@ -589,7 +652,7 @@ export default function App() {
           {!snapshot.isRunning && snapshot.candleCount === 0 && !bothHidden && (
             <div className="flex items-center justify-between gap-3 px-3 py-2 border-b border-[var(--border)] bg-[var(--panel-elevated)]">
               <div className="text-[11px] text-[var(--text-secondary)]">
-                Canlı Binance piyasasına bağlanmak için başlatın — 18 kantitatif strateji ve emir defteri ısı haritası hazır.
+                Canlı Binance piyasasına bağlanmak için başlatın — {ALL_STRATEGY_KEYS.length} kantitatif strateji ve emir defteri ısı haritası hazır.
               </div>
               <button
                 type="button"
@@ -674,12 +737,16 @@ export default function App() {
         onClearSignals={() => {
           engineRef.current?.clearAllSignals();
           setHiddenMarkerIds(new Set());
+          setTimeout(() => void refreshStorageStats(), 120);
         }}
         onResetAll={() => {
           engineRef.current?.resetAllSettingsAndData();
           setHiddenMarkerIds(new Set());
+          setTimeout(() => void refreshStorageStats(), 120);
         }}
         onManualMarkSignal={(id, status) => engineRef.current?.manualMarkSignal(id, status)}
+        storageStats={storageStats}
+        onExportBackup={handleExportBackup}
       />
 
       <SignalsDrawer
