@@ -28,8 +28,15 @@ import { OrderBookHeatmap, type OrderBookHeatmapHandle } from './components/Orde
 import { SettingsModal } from './components/SettingsModal';
 import { SignalsDrawer } from './components/SignalsDrawer';
 import { NotificationStack } from './components/NotificationStack';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { OfflineIndicator } from './components/OfflineIndicator';
 
 const THEME_STORAGE_KEY = 'utc_theme';
+const THEME_META_COLORS: Record<ThemeMode, string> = {
+  dark: '#090c10',
+  light: '#f1f5f9',
+  war: '#0f0305',
+};
 
 export default function App() {
   const chartRef = useRef<LiveChartHandle | null>(null);
@@ -130,6 +137,14 @@ export default function App() {
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', effectiveTheme);
+    const color = THEME_META_COLORS[effectiveTheme];
+    let meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+    if (!meta) {
+      meta = document.createElement('meta');
+      meta.name = 'theme-color';
+      document.head.appendChild(meta);
+    }
+    meta.content = color;
   }, [effectiveTheme]);
 
   const handleToggleTheme = () => {
@@ -252,9 +267,9 @@ export default function App() {
   const bothHidden = !showChart && !showHeatmap;
 
   return (
-    <div className="flex flex-col h-screen w-screen overflow-hidden bg-[var(--bg)] text-[var(--text-main)]">
+    <div className="flex flex-col h-dvh w-full overflow-hidden overscroll-contain bg-[var(--bg)] text-[var(--text-main)]">
       {/* 1. SUPER TOP TICKER BAR */}
-      <div className="fixed top-0 left-0 right-0 z-[1100] h-[var(--ticker-height)] flex items-center justify-center gap-4 px-3 border-b border-[var(--border)] bg-[var(--panel-bg)] text-[11px] font-mono-tabular font-semibold">
+      <div className="fixed top-0 left-0 right-0 z-[1100] pt-[env(safe-area-inset-top)] h-[calc(var(--ticker-height)+env(safe-area-inset-top))] flex items-center justify-center gap-4 px-3 pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] border-b border-[var(--border)] bg-[var(--panel-bg)] text-[11px] font-mono-tabular font-semibold">
         <span className="text-[var(--primary)] truncate max-w-[60vw]">
           {snapshot.connectionStatus === 'online'
             ? `${snapshot.currentSymbol} · ${snapshot.feedSource}`
@@ -294,7 +309,7 @@ export default function App() {
       </div>
 
       {/* Main Content Container below fixed ticker */}
-      <div className="flex flex-col flex-1 min-h-0 pt-[var(--ticker-height)] p-1.5 gap-1.5">
+      <div className="mobile-scroll-shell flex flex-col flex-1 min-h-0 mt-[calc(var(--ticker-height)+env(safe-area-inset-top))] pt-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))] pl-[max(0.375rem,env(safe-area-inset-left))] pr-[max(0.375rem,env(safe-area-inset-right))] gap-1.5 max-md:overflow-y-auto max-md:overscroll-contain">
         {/* 2. HEADER & COLLAPSIBLE COMMAND BAR */}
         <header className="shrink-0 rounded-md border border-[var(--border)] bg-[var(--panel-bg)] overflow-hidden">
           <div
@@ -382,6 +397,7 @@ export default function App() {
               >
                 ISI HARİTASI
               </button>
+              <PWAInstallButton />
             </div>
           </div>
 
@@ -428,7 +444,7 @@ export default function App() {
                     placeholder="Özel coin (ör. XRP)"
                     className="term-input w-[168px]"
                   />
-                  <button type="submit" className="term-btn py-1 px-2 text-[10px]">
+                  <button type="submit" className="term-btn py-1 px-2 text-[10px] max-md:min-h-[36px]">
                     Git
                   </button>
                 </form>
@@ -676,7 +692,15 @@ export default function App() {
         </header>
 
         {/* 3. MAIN WORKSPACE — Chart + Order Book Heatmap */}
-        <main className="flex-1 min-h-0 flex flex-col rounded-md border border-[var(--border)] bg-[var(--panel-bg)] overflow-hidden">
+        <main
+          className={`flex-1 min-h-0 flex flex-col rounded-md border border-[var(--border)] bg-[var(--panel-bg)] overflow-hidden ${
+            bothHidden
+              ? ''
+              : showChart && showHeatmap
+                ? 'max-md:shrink-0 max-md:min-h-[520px]'
+                : 'max-md:shrink-0 max-md:min-h-[340px]'
+          }`}
+        >
           {!snapshot.isRunning && snapshot.candleCount === 0 && !bothHidden && (
             <div className="flex items-center justify-between gap-3 px-3 py-2 border-b border-[var(--border)] bg-[var(--panel-elevated)]">
               <div className="text-[11px] text-[var(--text-secondary)]">
@@ -803,6 +827,8 @@ export default function App() {
         toasts={toasts}
         onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))}
       />
+
+      <OfflineIndicator />
     </div>
   );
 }

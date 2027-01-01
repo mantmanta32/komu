@@ -18,7 +18,7 @@ export function NotificationStack({ toasts, onDismiss }: NotificationStackProps)
 
   return (
     <div
-      className="fixed bottom-3 left-3 z-[2600] flex flex-col gap-2 w-[285px] max-w-[calc(100vw-24px)] pointer-events-none"
+      className="fixed bottom-[calc(0.75rem+env(safe-area-inset-bottom))] left-[calc(0.75rem+env(safe-area-inset-left))] z-[2600] flex flex-col gap-2 w-[285px] max-w-[calc(100vw-24px-env(safe-area-inset-left)-env(safe-area-inset-right))] pointer-events-none"
       aria-live="polite"
     >
       {toasts.slice(0, 3).map((t) => {

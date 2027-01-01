@@ -94,7 +94,7 @@ export function SignalsDrawer({
   return (
     <div className="fixed inset-0 z-[2200] flex justify-end" onClick={(e) => e.target === e.currentTarget && onClose()}>
       <div className="absolute inset-0 bg-black/45" onClick={onClose} />
-      <aside className="relative flex flex-col w-full max-w-[390px] h-full border-l border-[var(--border-strong)] bg-[var(--panel-bg)] shadow-2xl">
+      <aside className="relative flex flex-col w-full max-w-[390px] h-full border-l border-[var(--border-strong)] bg-[var(--panel-bg)] shadow-2xl pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pr-[env(safe-area-inset-right)]">
         <div className="flex items-center justify-between px-4 py-3 border-b border-[var(--border)] shrink-0">
           <div>
             <h2 className="font-display text-[16px] font-bold tracking-wide text-[var(--primary)]">
@@ -415,12 +415,12 @@ export function SignalsDrawer({
                             }
                           }}
                           placeholder="Özel etiket (Enter)"
-                          className="flex-1 min-w-0 h-6 px-2 text-[10px] font-mono-tabular rounded border border-[var(--border)] bg-[var(--panel-bg)] text-[var(--text-main)] focus:outline-none focus:border-[var(--primary)]"
+                          className="flex-1 min-w-0 h-6 max-md:h-9 px-2 text-[10px] max-md:text-base font-mono-tabular rounded border border-[var(--border)] bg-[var(--panel-bg)] text-[var(--text-main)] focus:outline-none focus:border-[var(--primary)]"
                         />
                         <button
                           type="button"
                           onClick={addCustomDraftTag}
-                          className="h-6 px-2 text-[10px] rounded border border-[var(--border)] text-[var(--text-secondary)] hover:text-[var(--text-main)] cursor-pointer"
+                          className="h-6 max-md:h-9 px-2 text-[10px] rounded border border-[var(--border)] text-[var(--text-secondary)] hover:text-[var(--text-main)] cursor-pointer"
                         >
                           Ekle
                         </button>
@@ -437,7 +437,7 @@ export function SignalsDrawer({
                         }}
                         placeholder="Not (ör: CPI haberi, likidite süpürmesi)"
                         maxLength={240}
-                        className="w-full h-7 px-2 text-[10px] rounded border border-[var(--border)] bg-[var(--panel-bg)] text-[var(--text-main)] focus:outline-none focus:border-[var(--primary)]"
+                        className="w-full h-7 max-md:h-9 px-2 text-[10px] max-md:text-base rounded border border-[var(--border)] bg-[var(--panel-bg)] text-[var(--text-main)] focus:outline-none focus:border-[var(--primary)]"
                       />
                       <div className="flex justify-end gap-1.5">
                         <button

@@ -95,7 +95,7 @@ export function SettingsModal({
 
   return (
     <div
-      className="fixed inset-0 z-[2500] flex items-center justify-center p-3 sm:p-5"
+      className="fixed inset-0 z-[2500] flex items-center justify-center p-3 sm:p-5 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))]"
       style={{ background: 'var(--overlay-scrim)' }}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
@@ -105,7 +105,7 @@ export function SettingsModal({
         role="dialog"
         aria-modal="true"
         aria-label="Ayarlar ve Optimizasyon"
-        className="flex flex-col w-full max-w-[940px] max-h-[90vh] rounded-lg border border-[var(--border-strong)] bg-[var(--panel-bg)] shadow-2xl overflow-hidden"
+        className="flex flex-col w-full max-w-[940px] max-h-[90dvh] rounded-lg border border-[var(--border-strong)] bg-[var(--panel-bg)] shadow-2xl overflow-hidden"
       >
         {/* Header */}
         <div className="flex items-center justify-between px-4 py-3 border-b border-[var(--border)] shrink-0">
@@ -1063,7 +1063,7 @@ export function SettingsModal({
         </div>
 
         {/* Footer */}
-        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-t border-[var(--border)] bg-[var(--panel-elevated)] shrink-0">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] border-t border-[var(--border)] bg-[var(--panel-elevated)] shrink-0">
           <div>
             {confirmResetAll ? (
               <div className="flex items-center gap-2">

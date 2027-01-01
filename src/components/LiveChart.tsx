@@ -604,7 +604,7 @@ export const LiveChart = forwardRef<LiveChartHandle, LiveChartProps>(function Li
 
   return (
     <div
-      className={`relative flex-1 min-h-0 overflow-hidden ${visible ? 'flex' : 'hidden'}`}
+      className={`relative flex-1 min-h-0 overflow-hidden max-md:flex-[1_0_320px] max-md:min-h-[320px] ${visible ? 'flex' : 'hidden'}`}
       style={{ background: 'transparent' }}
     >
       <div ref={containerRef} className="w-full h-full" />

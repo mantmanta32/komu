@@ -414,7 +414,11 @@ export const OrderBookHeatmap = forwardRef<OrderBookHeatmapHandle, OrderBookHeat
       <div
         className={`flex flex-col border-t border-[var(--border)] bg-[var(--panel-bg)] min-h-0 ${
           visible ? '' : 'hidden'
-        } ${fullHeight ? 'flex-1 h-auto' : 'flex-[0_0_210px] h-[210px] max-md:flex-[0_0_190px] max-md:h-[190px]'}`}
+        } ${
+          fullHeight
+            ? 'flex-1 h-auto max-md:flex-[1_0_320px] max-md:min-h-[320px]'
+            : 'flex-[0_0_210px] h-[210px] max-md:flex-[0_0_200px] max-md:h-[200px]'
+        }`}
       >
         <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 border-b border-[var(--border)] shrink-0">
           <div className="flex items-center gap-3 min-w-0">
