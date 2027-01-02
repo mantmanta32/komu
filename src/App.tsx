@@ -330,8 +330,8 @@ export default function App() {
 
   return (
     <div className="flex flex-col h-dvh w-full overflow-hidden overscroll-contain bg-[var(--bg)] text-[var(--text-main)]">
-      {/* 1. SUPER TOP TICKER BAR */}
-      <div className="fixed top-0 left-0 right-0 z-[1100] pt-[env(safe-area-inset-top)] h-[calc(var(--ticker-height)+env(safe-area-inset-top))] flex items-center justify-center gap-2.5 sm:gap-4 px-3 pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] border-b border-[var(--border)] bg-[var(--panel-bg)] text-[12px] font-mono-tabular font-semibold">
+      {/* 1. SUPER TOP TICKER BAR (hidden on mobile where the single header already shows symbol & price) */}
+      <div className="hidden md:flex fixed top-0 left-0 right-0 z-[1100] pt-[env(safe-area-inset-top)] h-[calc(var(--ticker-height)+env(safe-area-inset-top))] items-center justify-center gap-2.5 sm:gap-4 px-3 pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] border-b border-[var(--border)] bg-[var(--panel-bg)] text-[12px] font-mono-tabular font-semibold">
         {snapshot.connectionStatus === 'online' ? (
           <span className="inline-flex items-center gap-1.5 min-w-0">
             <span className="text-[var(--primary)] shrink-0 whitespace-nowrap">
@@ -379,8 +379,8 @@ export default function App() {
         )}
       </div>
 
-      {/* Main Content Container below fixed ticker */}
-      <div className="mobile-scroll-shell flex flex-col flex-1 min-h-0 mt-[calc(var(--ticker-height)+env(safe-area-inset-top))] pt-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))] max-md:pb-[calc(62px+env(safe-area-inset-bottom))] pl-[max(0.375rem,env(safe-area-inset-left))] pr-[max(0.375rem,env(safe-area-inset-right))] gap-1.5 max-md:overflow-y-auto max-md:overscroll-contain">
+      {/* Main Content Container below fixed ticker (desktop) / safe-area top (mobile) */}
+      <div className="mobile-scroll-shell flex flex-col flex-1 min-h-0 mt-0 pt-[max(0.375rem,env(safe-area-inset-top))] md:mt-[calc(var(--ticker-height)+env(safe-area-inset-top))] md:pt-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))] max-md:pb-[calc(62px+env(safe-area-inset-bottom))] pl-[max(0.375rem,env(safe-area-inset-left))] pr-[max(0.375rem,env(safe-area-inset-right))] gap-1.5 max-md:overflow-y-auto max-md:overscroll-contain">
         {/* 2. HEADER & COLLAPSIBLE COMMAND BAR */}
         <header className="sticky top-0 z-[1050] shrink-0 rounded-md border border-[var(--border)] bg-[var(--panel-bg)] overflow-hidden">
           <div

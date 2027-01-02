@@ -221,10 +221,12 @@ export const LiveChart = forwardRef<LiveChartHandle, LiveChartProps>(function Li
       },
       rightPriceScale: {
         borderColor,
+        minimumWidth: 70,
         scaleMargins: { top: 0.08, bottom: 0.2 },
       },
       localization: {
         locale: 'tr-TR',
+        priceFormatter: (price: number) => formatPrice(price),
         timeFormatter: (time: Time) => {
           const ts = typeof time === 'number' ? time * 1000 : Date.now();
           return new Date(ts).toLocaleString('tr-TR', {
@@ -244,7 +246,8 @@ export const LiveChart = forwardRef<LiveChartHandle, LiveChartProps>(function Li
         borderColor,
         timeVisible: true,
         secondsVisible: false,
-        rightOffset: 12,
+        rightOffset: 6,
+        rightBarStaysOnScroll: false,
         tickMarkFormatter: (time: Time, tickMarkType: number) => {
           if (typeof time !== 'number') return '';
           const d = new Date(time * 1000);
@@ -395,18 +398,39 @@ export const LiveChart = forwardRef<LiveChartHandle, LiveChartProps>(function Li
     };
     el.addEventListener('touchend', handleTouchEnd, { passive: true });
 
+    let resizeRafId: number | null = null;
+    let pendingW = 0;
+    let pendingH = 0;
+    let lastAppliedW = 0;
+    let lastAppliedH = 0;
     const ro = new ResizeObserver((entries) => {
       for (const entry of entries) {
         const w = Math.floor(entry.contentRect.width);
         const h = Math.floor(entry.contentRect.height);
-        if (w > 0 && h > 0 && chartRef.current) {
-          chartRef.current.applyOptions({ width: w, height: h });
+        if (w > 0 && h > 0) {
+          pendingW = w;
+          pendingH = h;
         }
       }
+      if (pendingW <= 0 || pendingH <= 0) return;
+      if (pendingW === lastAppliedW && pendingH === lastAppliedH) return;
+      if (resizeRafId !== null) return;
+      resizeRafId = requestAnimationFrame(() => {
+        resizeRafId = null;
+        if (!chartRef.current) return;
+        if (pendingW === lastAppliedW && pendingH === lastAppliedH) return;
+        lastAppliedW = pendingW;
+        lastAppliedH = pendingH;
+        chartRef.current.applyOptions({ width: pendingW, height: pendingH });
+      });
     });
     ro.observe(el);
 
     return () => {
+      if (resizeRafId !== null) {
+        cancelAnimationFrame(resizeRafId);
+        resizeRafId = null;
+      }
       if (rafIdRef.current !== null) {
         cancelAnimationFrame(rafIdRef.current);
         rafIdRef.current = null;
@@ -474,28 +498,68 @@ export const LiveChart = forwardRef<LiveChartHandle, LiveChartProps>(function Li
     const pos = getCssVar('--positive', '#10b981');
     const neg = getCssVar('--negative', '#f43f5e');
 
-    // Deduplicate markers per (candleTime, direction) keeping the strongest score, concise labels
-    const dedup = new Map<string, TradingSignal>();
+    // Deduplicate & cluster nearby same-direction markers so arrows never stack into a vertical tower
+    const isNarrowViewport =
+      typeof window !== 'undefined' && window.matchMedia('(max-width: 767px)').matches;
+    const dedup = new Map<string, { sig: TradingSignal; count: number; tSec: number }>();
     for (const s of signals) {
       if (s.symbol !== symbol || hiddenMarkerIds.has(s.id)) continue;
       const tSec = Math.floor((s.candleTime || s.timestamp) / 1000);
       const key = `${tSec}-${s.direction}`;
       const existing = dedup.get(key);
-      if (!existing || s.score > existing.score) {
-        dedup.set(key, s);
+      if (!existing) {
+        dedup.set(key, { sig: s, count: 1, tSec });
+      } else {
+        existing.count += 1;
+        if (s.score > existing.sig.score) existing.sig = s;
       }
     }
 
-    const markers: SeriesMarker<Time>[] = Array.from(dedup.values())
-      .sort((a, b) => (a.candleTime || a.timestamp) - (b.candleTime || b.timestamp))
-      .slice(-25)
-      .map((s) => ({
-        time: Math.floor((s.candleTime || s.timestamp) / 1000) as UTCTimestamp,
-        position: s.direction === 'buy' ? ('belowBar' as const) : ('aboveBar' as const),
-        color: s.direction === 'buy' ? pos : neg,
-        shape: s.direction === 'buy' ? ('arrowUp' as const) : ('arrowDown' as const),
-        text: `${s.direction === 'buy' ? 'AL' : 'SAT'} ${s.score}`,
-      }));
+    // Estimate candle interval to merge adjacent same-direction bursts on narrow screens
+    const candlesArr = lastCandlesRef.current;
+    const candleGapSec =
+      candlesArr.length >= 2
+        ? Math.max(60, Math.round((candlesArr[candlesArr.length - 1].time - candlesArr[candlesArr.length - 2].time) / 1000))
+        : 900;
+    const clusterWindowSec = isNarrowViewport ? candleGapSec * 4 : candleGapSec * 2;
+
+    const sortedItems = Array.from(dedup.values()).sort((a, b) => a.tSec - b.tSec);
+    const clustered: Array<{ sig: TradingSignal; count: number; tSec: number }> = [];
+    for (const item of sortedItems) {
+      const prevSameDir = [...clustered]
+        .reverse()
+        .find((c) => c.sig.direction === item.sig.direction);
+      if (prevSameDir && item.tSec - prevSameDir.tSec <= clusterWindowSec) {
+        prevSameDir.count += item.count;
+        if (item.sig.score >= prevSameDir.sig.score) {
+          prevSameDir.sig = item.sig;
+          prevSameDir.tSec = item.tSec;
+        }
+      } else {
+        clustered.push({ ...item });
+      }
+    }
+
+    const maxMarkers = isNarrowViewport ? 8 : 16;
+    const markers: SeriesMarker<Time>[] = clustered
+      .sort((a, b) => a.tSec - b.tSec)
+      .slice(-maxMarkers)
+      .map(({ sig, count, tSec }) => {
+        const dirLabel = sig.direction === 'buy' ? 'AL' : 'SAT';
+        const text =
+          count > 1
+            ? isNarrowViewport
+              ? `${dirLabel}×${count}`
+              : `${dirLabel}×${count} (${sig.score})`
+            : `${dirLabel} ${sig.score}`;
+        return {
+          time: tSec as UTCTimestamp,
+          position: sig.direction === 'buy' ? ('belowBar' as const) : ('aboveBar' as const),
+          color: sig.direction === 'buy' ? pos : neg,
+          shape: sig.direction === 'buy' ? ('arrowUp' as const) : ('arrowDown' as const),
+          text,
+        };
+      });
 
     series.setMarkers(markers);
 
@@ -857,43 +921,61 @@ export const LiveChart = forwardRef<LiveChartHandle, LiveChartProps>(function Li
         )}
       </div>
 
-      {/* Mobile single Katmanlar trigger — top-left */}
+      {/* Mobile compact Katmanlar + Reset triggers — top-left (keeps 44px touch area via pseudo-element) */}
       <div className="flex md:hidden items-center gap-1.5 absolute top-2 left-2 z-30">
         <button
           type="button"
           onClick={() => setLayersOpen(true)}
-          className={`inline-flex items-center gap-1.5 min-h-[44px] px-3 rounded-md border text-[11px] font-semibold font-mono-tabular shadow-sm cursor-pointer touch-manipulation transition-colors ${
+          className={`relative inline-flex items-center gap-1.5 min-h-[34px] px-2.5 rounded-md border text-[11px] font-semibold font-mono-tabular shadow-sm cursor-pointer touch-manipulation transition-colors before:content-[''] before:absolute before:-inset-y-[5px] before:inset-x-0 ${
             layersOpen
               ? 'border-[var(--primary)] bg-[var(--primary-soft)] text-[var(--primary)]'
-              : 'border-[var(--border-strong)] bg-[var(--panel-bg)]/90 text-[var(--text-main)] backdrop-blur-sm'
+              : 'border-[var(--border-strong)] bg-[var(--panel-bg)]/88 text-[var(--text-main)] backdrop-blur-sm'
           }`}
           aria-label="Grafik katmanlarını aç"
         >
-          <Layers size={15} />
+          <Layers size={13} />
           <span>Katmanlar</span>
-          <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--primary-soft)] text-[var(--primary)] leading-none">
+          <span className="text-[9px] px-1 py-0.5 rounded bg-[var(--primary-soft)] text-[var(--primary)] leading-none">
             {activeOverlayCount}
           </span>
           {indicators.squeezeActive && (
             <span
-              className="w-2 h-2 rounded-full bg-[var(--neutral)] anim-live-dot"
+              className="w-1.5 h-1.5 rounded-full bg-[var(--neutral)] anim-live-dot"
               title="Squeeze Aktif"
               aria-label="Squeeze Aktif"
             />
           )}
         </button>
+        <button
+          type="button"
+          onClick={() => chartRef.current?.timeScale().fitContent()}
+          className="relative inline-flex items-center justify-center min-w-[34px] min-h-[34px] rounded-md border border-[var(--border-strong)] bg-[var(--panel-bg)]/88 text-[var(--text-secondary)] hover:text-[var(--text-main)] backdrop-blur-sm shadow-sm cursor-pointer touch-manipulation before:content-[''] before:absolute before:-inset-[5px]"
+          title="Görünümü Sıfırla (Çift dokun)"
+          aria-label="Görünümü Sıfırla"
+        >
+          <RotateCcw size={13} />
+        </button>
       </div>
 
       {/* Compact single-line Volume Profile mini-readout (POC / VAH / VAL) — visible when crosshair idle */}
       {!crosshairInfo && overlays.volumeProfile && indicators.volumeProfile && (
-        <div className="pointer-events-none absolute z-20 left-2 top-[58px] md:top-[44px] max-w-[calc(100%-76px)] px-2 py-0.5 rounded border border-[var(--border)] bg-[var(--panel-bg)]/82 backdrop-blur-xs font-mono-tabular text-[9px] text-[var(--text-secondary)] truncate whitespace-nowrap">
-          <span className="text-[var(--neutral)] font-semibold">POC</span>{' '}
+        <div className="pointer-events-none absolute z-20 left-2 top-[44px] max-w-[calc(100%-82px)] px-1.5 py-0.5 rounded bg-[var(--panel-bg)]/78 backdrop-blur-xs font-mono-tabular text-[9px] text-[var(--text-secondary)] truncate whitespace-nowrap">
+          <span className="text-[var(--neutral)] font-semibold">
+            <span className="hidden sm:inline">POC</span>
+            <span className="sm:hidden">P</span>
+          </span>{' '}
           {formatPrice(indicators.volumeProfile.poc)}
           <span className="mx-1 text-[var(--text-muted)]">·</span>
-          <span className="text-[var(--text-muted)]">VAH</span>{' '}
+          <span className="text-[var(--text-muted)]">
+            <span className="hidden sm:inline">VAH</span>
+            <span className="sm:hidden">H</span>
+          </span>{' '}
           {formatPrice(indicators.volumeProfile.vah)}
           <span className="mx-1 text-[var(--text-muted)]">·</span>
-          <span className="text-[var(--text-muted)]">VAL</span>{' '}
+          <span className="text-[var(--text-muted)]">
+            <span className="hidden sm:inline">VAL</span>
+            <span className="sm:hidden">L</span>
+          </span>{' '}
           {formatPrice(indicators.volumeProfile.val)}
         </div>
       )}
@@ -958,9 +1040,9 @@ export const LiveChart = forwardRef<LiveChartHandle, LiveChartProps>(function Li
         </div>
       )}
 
-      {/* Slim 34px vertical zoom rail — bottom-right beside price axis, full 44x44 touch targets */}
+      {/* Desktop slim vertical zoom rail — hidden on mobile (pinch + double-tap + reset chip) */}
       <div
-        className="absolute bottom-8 right-[60px] z-30 flex flex-col w-[34px] rounded-lg border border-[var(--border-strong)] bg-[var(--panel-bg)]/82 backdrop-blur-sm shadow-md divide-y divide-[var(--border)] overflow-visible"
+        className="hidden md:flex absolute bottom-8 right-[82px] z-30 flex-col w-[32px] rounded-lg border border-[var(--border-strong)] bg-[var(--panel-bg)]/78 backdrop-blur-sm shadow-md divide-y divide-[var(--border)] overflow-visible"
         role="group"
         aria-label="Grafik yakınlaştırma kontrolleri"
       >

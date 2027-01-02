@@ -133,7 +133,7 @@ export function MobileBottomNav({
                 aria-hidden="true"
               />
             )}
-            <span className="relative inline-flex items-center justify-center">
+            <span className={`relative inline-flex items-center justify-center ${layerVisible === false ? 'opacity-45' : ''}`}>
               <Icon size={18} strokeWidth={active ? 2.2 : 1.8} />
               {badge > 0 && (
                 <span className="absolute -top-1.5 -right-2.5 min-w-[16px] h-[16px] px-1 rounded-full bg-[var(--primary)] text-[#090c10] text-[9px] font-mono-tabular font-bold flex items-center justify-center leading-none">
@@ -143,16 +143,6 @@ export function MobileBottomNav({
               {dot && badge === 0 && (
                 <span
                   className="absolute -top-0.5 -right-1 w-1.5 h-1.5 rounded-full bg-[var(--positive)] anim-live-dot"
-                  aria-hidden="true"
-                />
-              )}
-              {layerVisible !== undefined && (
-                <span
-                  className={`absolute -top-0.5 -right-1.5 w-1.5 h-1.5 rounded-full ${
-                    layerVisible
-                      ? 'bg-[var(--positive)]'
-                      : 'border border-[var(--text-muted)] bg-transparent'
-                  }`}
                   aria-hidden="true"
                 />
               )}

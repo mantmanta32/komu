@@ -417,25 +417,34 @@ export const OrderBookHeatmap = forwardRef<OrderBookHeatmapHandle, OrderBookHeat
         ctx.restore();
       }
 
-      // Left-edge price labels on heatmap
-      ctx.fillStyle = textSec;
+      // Left-edge price labels on heatmap with high-contrast backing pills
       ctx.font = '9px "JetBrains Mono", monospace';
       ctx.textAlign = 'left';
-      const labelCount = Math.min(5, Math.max(3, Math.floor(h / 32)));
+      ctx.textBaseline = 'middle';
+      const labelCount = Math.min(4, Math.max(3, Math.floor(h / 34)));
       for (let i = 0; i < labelCount; i++) {
         const frac = i / Math.max(1, labelCount - 1);
         const p = maxP - frac * pSpan;
-        const y = oy + Math.min(h - 5, Math.max(10, frac * h + 2));
-        ctx.fillText(p.toFixed(dec), ox + 6, y);
+        const y = oy + Math.min(h - 8, Math.max(9, frac * h));
+        const txt = formatPrice(p);
+        const tw = ctx.measureText(txt).width;
+        ctx.fillStyle = 'rgba(9, 12, 16, 0.72)';
+        ctx.fillRect(ox + 3, y - 6, tw + 6, 12);
+        ctx.fillStyle = '#e2e8f0';
+        ctx.fillText(txt, ox + 6, y);
       }
 
-      // Subtle compact badge on narrow mobile heatmap band
+      // Subtle compact neutral badge on narrow mobile heatmap band
       if (w < 460) {
-        ctx.fillStyle = primaryHex;
-        ctx.font = '9px "JetBrains Mono", monospace';
+        const badge = `ISI (${recentHist.length})`;
+        const bw = ctx.measureText(badge).width;
+        ctx.fillStyle = 'rgba(9, 12, 16, 0.72)';
+        ctx.fillRect(ox + w - bw - 10, oy + 3, bw + 8, 12);
+        ctx.fillStyle = '#cbd5e1';
         ctx.textAlign = 'right';
-        ctx.fillText(`ISI (${recentHist.length})`, ox + w - 6, oy + 11);
+        ctx.fillText(badge, ox + w - 6, oy + 9);
       }
+      ctx.textBaseline = 'alphabetic';
     };
 
     const thisDrawDepthBars = (
@@ -457,12 +466,15 @@ export const OrderBookHeatmap = forwardRef<OrderBookHeatmapHandle, OrderBookHeat
       textSec: string,
       borderCol: string
     ) => {
+      const isNarrowBand = mode === 'hybrid' && w < 460 && h < 130;
       const levelLimit =
         mode === 'depth'
-          ? Math.min(40, Math.max(20, Math.floor((h - 32) / 11)))
-          : h < 130
-            ? Math.max(4, Math.floor((h - 24) / 13))
-            : 20;
+          ? Math.min(40, Math.max(12, Math.floor((h - 32) / 13)))
+          : isNarrowBand
+            ? 2
+            : h < 130
+              ? Math.max(4, Math.floor((h - 24) / 13))
+              : 20;
       const asks = book.asks.slice(0, levelLimit).reverse();
       const bids = book.bids.slice(0, levelLimit);
       const maxQty = Math.max(
@@ -472,10 +484,10 @@ export const OrderBookHeatmap = forwardRef<OrderBookHeatmapHandle, OrderBookHeat
       );
 
       const wallPrices = new Set((ms?.walls ?? []).map((wl) => wl.price));
-      const topPad = 4;
-      const bottomPad = 4;
-      const midGap = 18;
-      const usableHalf = Math.max(20, (h - topPad - bottomPad - midGap) / 2);
+      const topPad = isNarrowBand ? 2 : 4;
+      const bottomPad = isNarrowBand ? 2 : 4;
+      const midGap = isNarrowBand ? 15 : 18;
+      const usableHalf = Math.max(16, (h - topPad - bottomPad - midGap) / 2);
       const midTopY = oy + topPad + usableHalf;
       const midBotY = midTopY + midGap;
 
@@ -484,7 +496,7 @@ export const OrderBookHeatmap = forwardRef<OrderBookHeatmapHandle, OrderBookHeat
       const askStep = askRowH < 12 ? Math.ceil(12 / askRowH) : 1;
       const bidStep = bidRowH < 12 ? Math.ceil(12 / bidRowH) : 1;
 
-      ctx.font = '10px "JetBrains Mono", monospace';
+      ctx.font = isNarrowBand ? '9.5px "JetBrains Mono", monospace' : '10px "JetBrains Mono", monospace';
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
 
@@ -533,7 +545,7 @@ export const OrderBookHeatmap = forwardRef<OrderBookHeatmapHandle, OrderBookHeat
         if (idx % askStep === 0 || isWall) {
           ctx.fillStyle = isWall ? '#fbbf24' : intensity > 0.5 ? '#ffffff' : textSec;
           ctx.fillText(
-            `${formatOrderQty(qty)} @ ${price.toFixed(dec)}${isWall ? ' ★' : ''}`,
+            `${formatOrderQty(qty)} @ ${formatPrice(price)}${isWall ? ' ★' : ''}`,
             ox + 8,
             y + askRowH / 2
           );
@@ -553,10 +565,13 @@ export const OrderBookHeatmap = forwardRef<OrderBookHeatmapHandle, OrderBookHeat
       if (ms) {
         ctx.fillStyle = textMain;
         ctx.textAlign = 'left';
-        ctx.fillText(`MID ${ms.midPrice.toFixed(dec)}`, ox + 8, midTopY + midGap / 2);
-        ctx.fillStyle = textSec;
-        ctx.textAlign = 'right';
-        ctx.fillText(`SPREAD ${ms.spreadBps.toFixed(2)} bps`, ox + w - 8, midTopY + midGap / 2);
+        ctx.fillText(`MID ${formatPrice(ms.midPrice)}`, ox + 8, midTopY + midGap / 2);
+        // Avoid duplicating Spread text on narrow mobile panes where the strip above already shows it
+        if (!isNarrowBand) {
+          ctx.fillStyle = textSec;
+          ctx.textAlign = 'right';
+          ctx.fillText(`SPREAD ${ms.spreadBps.toFixed(2)} bps`, ox + w - 8, midTopY + midGap / 2);
+        }
       }
 
       ctx.textAlign = 'left';
@@ -596,7 +611,7 @@ export const OrderBookHeatmap = forwardRef<OrderBookHeatmapHandle, OrderBookHeat
         if (idx % bidStep === 0 || isWall) {
           ctx.fillStyle = isWall ? '#fbbf24' : intensity > 0.5 ? '#ffffff' : textSec;
           ctx.fillText(
-            `${formatOrderQty(qty)} @ ${price.toFixed(dec)}${isWall ? ' ★' : ''}`,
+            `${formatOrderQty(qty)} @ ${formatPrice(price)}${isWall ? ' ★' : ''}`,
             ox + 8,
             y + bidRowH / 2
           );
@@ -724,9 +739,19 @@ export const OrderBookHeatmap = forwardRef<OrderBookHeatmapHandle, OrderBookHeat
     useEffect(() => {
       const canvas = canvasRef.current;
       if (!canvas) return;
-      const ro = new ResizeObserver(() => drawCanvas());
+      let rafId: number | null = null;
+      const ro = new ResizeObserver(() => {
+        if (rafId !== null) return;
+        rafId = requestAnimationFrame(() => {
+          rafId = null;
+          drawCanvas();
+        });
+      });
       ro.observe(canvas);
-      return () => ro.disconnect();
+      return () => {
+        if (rafId !== null) cancelAnimationFrame(rafId);
+        ro.disconnect();
+      };
     }, [mode, theme]);
 
     const imbPct = microstructure ? microstructure.weightedImbalance * 100 : 0;
@@ -741,7 +766,7 @@ export const OrderBookHeatmap = forwardRef<OrderBookHeatmapHandle, OrderBookHeat
             : 'flex-[0_0_210px] h-[210px] max-md:flex-[1_1_auto] max-md:h-auto max-md:min-h-[180px] max-md:max-h-[44dvh]'
         }`}
       >
-        <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 px-3 py-1.5 border-b border-[var(--border)] shrink-0">
+        <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 px-2.5 sm:px-3 py-1 border-b border-[var(--border)] shrink-0">
           <div className="flex items-center gap-3 min-w-0">
             <span className="font-display text-[12px] font-bold tracking-wider text-[var(--primary)] whitespace-nowrap">
               <span className="hidden sm:inline">EMİR DEFTERİ </span>ISI HARİTASI
@@ -864,18 +889,19 @@ export const OrderBookHeatmap = forwardRef<OrderBookHeatmapHandle, OrderBookHeat
             <button
               type="button"
               onClick={() => setMode('hybrid')}
-              className={`px-2.5 py-1 min-h-[28px] max-md:min-h-[38px] text-[10px] rounded border cursor-pointer transition-colors whitespace-nowrap touch-manipulation ${
+              className={`px-2 sm:px-2.5 py-0.5 sm:py-1 min-h-[28px] text-[10px] rounded border cursor-pointer transition-colors whitespace-nowrap touch-manipulation ${
                 mode === 'hybrid'
                   ? 'border-[var(--primary)] bg-[var(--primary-soft)] text-[var(--primary)]'
                   : 'border-[var(--border)] text-[var(--text-secondary)] hover:text-[var(--text-main)]'
               }`}
             >
-              Isı + Derinlik
+              <span className="hidden sm:inline">Isı + Derinlik</span>
+              <span className="sm:hidden">Hibrit</span>
             </button>
             <button
               type="button"
               onClick={() => setMode('depth')}
-              className={`px-2.5 py-1 min-h-[28px] max-md:min-h-[38px] text-[10px] rounded border cursor-pointer transition-colors whitespace-nowrap touch-manipulation ${
+              className={`px-2 sm:px-2.5 py-0.5 sm:py-1 min-h-[28px] text-[10px] rounded border cursor-pointer transition-colors whitespace-nowrap touch-manipulation ${
                 mode === 'depth'
                   ? 'border-[var(--primary)] bg-[var(--primary-soft)] text-[var(--primary)]'
                   : 'border-[var(--border)] text-[var(--text-secondary)] hover:text-[var(--text-main)]'
@@ -888,7 +914,7 @@ export const OrderBookHeatmap = forwardRef<OrderBookHeatmapHandle, OrderBookHeat
 
         {/* Always-visible compact mobile micro-stats row (Spread, Imb, Duvar) */}
         {microstructure && (
-          <div className="flex sm:hidden items-center justify-between gap-2 px-3 py-1 border-b border-[var(--border)] bg-[var(--input-bg)]/60 text-[10px] font-mono-tabular shrink-0">
+          <div className="flex sm:hidden items-center justify-between gap-2 px-2.5 py-0.5 border-b border-[var(--border)] bg-[var(--input-bg)]/60 text-[10px] font-mono-tabular shrink-0">
             <span>
               Spread:{' '}
               <strong className="text-[var(--text-main)]">

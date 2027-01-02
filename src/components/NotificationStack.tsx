@@ -36,7 +36,7 @@ export function NotificationStack({ toasts, onDismiss }: NotificationStackProps)
 
   return (
     <div
-      className="fixed top-[calc(var(--ticker-height)+var(--header-min-height)+14px+env(safe-area-inset-top))] md:top-[calc(var(--ticker-height)+var(--header-min-height)+16px)] left-[max(0.5rem,env(safe-area-inset-left))] right-[max(0.5rem,env(safe-area-inset-right))] md:left-3 md:right-auto md:w-[300px] z-[2600] flex flex-col gap-1.5 pointer-events-none"
+      className="fixed top-[calc(var(--header-min-height)+14px+env(safe-area-inset-top))] md:top-[calc(var(--ticker-height)+var(--header-min-height)+16px)] left-[max(0.5rem,env(safe-area-inset-left))] right-[max(0.5rem,env(safe-area-inset-right))] md:left-3 md:right-auto md:w-[300px] z-[2600] flex flex-col gap-1.5 pointer-events-none"
       aria-live="polite"
     >
       {visibleToasts.map((t) => {

@@ -90,14 +90,27 @@ export function SettingsModal({
     if (!open) return;
     const footerEl = footerRef.current;
     if (!footerEl) return;
-    const updateHeight = () => {
+    let rafId: number | null = null;
+    const measureAndSet = () => {
       const h = Math.ceil(footerEl.getBoundingClientRect().height);
-      if (h > 0) setFooterHeightPx(h);
+      if (h > 0) {
+        setFooterHeightPx((prev) => (prev === h ? prev : h));
+      }
     };
-    updateHeight();
-    const ro = new ResizeObserver(updateHeight);
+    const scheduleMeasure = () => {
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        measureAndSet();
+      });
+    };
+    measureAndSet();
+    const ro = new ResizeObserver(scheduleMeasure);
     ro.observe(footerEl);
-    return () => ro.disconnect();
+    return () => {
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      ro.disconnect();
+    };
   }, [open, confirmResetAll]);
 
   useEffect(() => {
