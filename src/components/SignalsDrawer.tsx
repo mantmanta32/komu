@@ -51,6 +51,8 @@ export function SignalsDrawer({
   const [customTag, setCustomTag] = useState('');
   const [dragOffsetY, setDragOffsetY] = useState(0);
   const dragStartYRef = useRef<number | null>(null);
+  const [cardSwipe, setCardSwipe] = useState<{ id: string; dx: number } | null>(null);
+  const cardSwipeStartRef = useRef<{ id: string; x: number; y: number; locked?: boolean } | null>(null);
 
   if (!open) return null;
 
@@ -284,14 +286,62 @@ export function SignalsDrawer({
                     : s.direction === 'buy'
                       ? 'var(--positive)'
                       : 'var(--negative)';
+              const isSwiping = cardSwipe?.id === s.id;
+              const swipeDx = isSwiping ? cardSwipe.dx : 0;
               return (
                 <div
                   key={s.id}
-                  onClick={() => onFocusSignal(s.id)}
-                  title="Grafikte TP/SL çizgilerini göster"
-                  className={`relative rounded-xl border overflow-hidden cursor-pointer transition-colors ${
+                  onPointerDown={(e) => {
+                    if (!window.matchMedia('(max-width: 767px)').matches) return;
+                    if ((e.target as HTMLElement).closest('button, input')) return;
+                    cardSwipeStartRef.current = { id: s.id, x: e.clientX, y: e.clientY };
+                  }}
+                  onPointerMove={(e) => {
+                    const st = cardSwipeStartRef.current;
+                    if (!st || st.id !== s.id) return;
+                    const dx = e.clientX - st.x;
+                    const dy = e.clientY - st.y;
+                    if (!st.locked) {
+                      if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) {
+                        cardSwipeStartRef.current = null;
+                        return;
+                      }
+                      if (Math.abs(dx) > 12) st.locked = true;
+                      else return;
+                    }
+                    setCardSwipe({ id: s.id, dx: Math.max(-88, Math.min(88, dx)) });
+                  }}
+                  onPointerUp={() => {
+                    const st = cardSwipeStartRef.current;
+                    if (!st || st.id !== s.id) return;
+                    const dx = isSwiping ? cardSwipe.dx : 0;
+                    cardSwipeStartRef.current = null;
+                    setCardSwipe(null);
+                    if (dx > 58) {
+                      triggerHaptic(8);
+                      onFocusSignal(s.id);
+                    } else if (dx < -58 && s.status === 'active') {
+                      triggerHaptic(8);
+                      onManualMark(s.id, 'tp');
+                    }
+                  }}
+                  onPointerCancel={() => {
+                    cardSwipeStartRef.current = null;
+                    setCardSwipe(null);
+                  }}
+                  onClick={() => {
+                    if (Math.abs(swipeDx) > 8) return;
+                    onFocusSignal(s.id);
+                  }}
+                  title="Grafikte TP/SL çizgilerini göster (Sağa kaydır: odakla, sola: TP)"
+                  style={
+                    isSwiping && swipeDx !== 0
+                      ? { transform: `translateX(${swipeDx}px)` }
+                      : undefined
+                  }
+                  className={`relative rounded-xl border overflow-hidden cursor-pointer transition-all duration-150 ${
                     isFocused
-                      ? 'border-[var(--primary)] bg-[var(--primary-soft)]'
+                      ? 'border-[var(--primary)] bg-[var(--primary-soft)] shadow-[0_0_16px_rgba(56,189,248,0.18)]'
                       : 'border-[var(--border)] bg-[var(--panel-elevated)] hover:border-[var(--border-strong)]'
                   }`}
                 >
@@ -391,14 +441,18 @@ export function SignalsDrawer({
                           )}
                         </span>
                       </div>
-                      <div className="relative h-1.5 w-full rounded-full bg-[var(--border)] overflow-hidden">
+                      <div className="relative h-2 w-full rounded-full bg-[var(--border)] flex items-center">
                         <div
-                          className="h-full origin-left transition-transform duration-150 rounded-full"
+                          className="h-1.5 w-full rounded-full opacity-85"
                           style={{
-                            transform: `scaleX(${Math.max(0.03, progressPct / 100)})`,
                             background:
                               'linear-gradient(90deg, var(--negative) 0%, var(--neutral) 40%, var(--positive) 100%)',
                           }}
+                        />
+                        <span
+                          className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-2.5 h-2.5 rounded-full bg-[var(--text-main)] border-2 border-[var(--panel-bg)] shadow-sm transition-all duration-150"
+                          style={{ left: `${Math.max(4, Math.min(96, progressPct))}%` }}
+                          aria-hidden="true"
                         />
                       </div>
                     </div>

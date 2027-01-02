@@ -49,10 +49,14 @@ export default function App() {
   const engineRef = useRef<TradingEngine | null>(null);
   const tickerPriceRef = useRef<HTMLSpanElement | null>(null);
   const headerPriceRef = useRef<HTMLSpanElement | null>(null);
+  const headerPriceIntRef = useRef<HTMLSpanElement | null>(null);
+  const headerPriceDecRef = useRef<HTMLSpanElement | null>(null);
   const desktopHeaderPriceRef = useRef<HTMLSpanElement | null>(null);
   const headerPriceWrapRef = useRef<HTMLDivElement | null>(null);
   const commandPriceRef = useRef<HTMLDivElement | null>(null);
   const heatmapAnchorRef = useRef<HTMLDivElement | null>(null);
+  const splitContainerRef = useRef<HTMLDivElement | null>(null);
+  const splitDraggingRef = useRef(false);
   const toastTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
 
   const [snapshot, setSnapshot] = useState<EngineSnapshot | null>(null);
@@ -70,6 +74,7 @@ export default function App() {
   const [mobileActivePanel, setMobileActivePanel] = useState<MobilePanel>('chart');
   const [showChart, setShowChart] = useState(true);
   const [showHeatmap, setShowHeatmap] = useState(true);
+  const [splitRatioPct, setSplitRatioPct] = useState(54);
   const showHeatmapRef = useRef(showHeatmap);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [signalsOpen, setSignalsOpen] = useState(false);
@@ -187,8 +192,17 @@ export default function App() {
         tickerPriceRef.current.style.color = color;
       }
       if (headerPriceRef.current) {
-        headerPriceRef.current.textContent = formatted;
         headerPriceRef.current.style.color = color;
+      }
+      if (headerPriceIntRef.current && headerPriceDecRef.current) {
+        const dotIdx = formatted.lastIndexOf('.');
+        if (dotIdx !== -1) {
+          headerPriceIntRef.current.textContent = formatted.slice(0, dotIdx);
+          headerPriceDecRef.current.textContent = formatted.slice(dotIdx);
+        } else {
+          headerPriceIntRef.current.textContent = formatted;
+          headerPriceDecRef.current.textContent = '';
+        }
       }
       if (desktopHeaderPriceRef.current) {
         desktopHeaderPriceRef.current.textContent = formatted;
@@ -424,7 +438,7 @@ export default function App() {
       {/* Main Content Container below fixed ticker (desktop) / safe-area top (mobile) */}
       <div className="mobile-scroll-shell flex flex-col flex-1 min-h-0 mt-0 pt-[max(0.375rem,env(safe-area-inset-top))] md:mt-[calc(var(--ticker-height)+env(safe-area-inset-top))] md:pt-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))] max-md:pb-[calc(66px+env(safe-area-inset-bottom))] pl-[max(0.375rem,env(safe-area-inset-left))] pr-[max(0.375rem,env(safe-area-inset-right))] gap-1.5 max-md:overflow-y-auto max-md:overscroll-contain">
         {/* 2. HEADER & COLLAPSIBLE COMMAND BAR */}
-        <header className="sticky top-0 z-[1050] shrink-0 rounded-2xl border border-[var(--border)]/90 bg-[var(--panel-bg)]/88 backdrop-blur-xl surface-bevel overflow-hidden">
+        <header className="sticky top-0 z-[1050] shrink-0 rounded-2xl border border-[var(--border)]/90 obsidian-glass overflow-hidden">
           <div
             onClick={(e) => {
               if ((e.target as HTMLElement).closest('.header-actions')) return;
@@ -499,12 +513,27 @@ export default function App() {
                 >
                   <span
                     ref={headerPriceRef}
-                    className={`font-mono-tabular text-[18px] font-bold whitespace-nowrap leading-none ${
+                    className={`font-mono-tabular whitespace-nowrap leading-none inline-flex items-baseline ${
                       marketData.price > 0 ? '' : 'hidden'
                     }`}
                     style={{ color: tickColor }}
                   >
-                    {marketData.price > 0 ? formatPrice(marketData.price) : ''}
+                    {(() => {
+                      const f = marketData.price > 0 ? formatPrice(marketData.price) : '';
+                      const d = f.lastIndexOf('.');
+                      const intPart = d !== -1 ? f.slice(0, d) : f;
+                      const decPart = d !== -1 ? f.slice(d) : '';
+                      return (
+                        <>
+                          <span ref={headerPriceIntRef} className="text-[20px] font-bold tracking-tight">
+                            {intPart}
+                          </span>
+                          <span ref={headerPriceDecRef} className="text-[14px] font-semibold opacity-75">
+                            {decPart}
+                          </span>
+                        </>
+                      );
+                    })()}
                   </span>
                   {marketData.price <= 0 && (
                     <span
@@ -514,7 +543,7 @@ export default function App() {
                   )}
                   {marketData.price > 0 ? (
                     <span
-                      className="font-mono-tabular text-[11px] font-bold whitespace-nowrap px-1.5 py-0.5 rounded-md leading-none"
+                      className="font-mono-tabular text-[11px] font-bold whitespace-nowrap px-1.5 py-0.5 rounded-full leading-none inline-flex items-center gap-0.5"
                       style={{
                         color:
                           marketData.change24h > 0
@@ -530,6 +559,9 @@ export default function App() {
                               : 'transparent',
                       }}
                     >
+                      <span aria-hidden="true" className="text-[8px]">
+                        {marketData.change24h > 0 ? '▲' : marketData.change24h < 0 ? '▼' : ''}
+                      </span>
                       {formatPercent(marketData.change24h)}
                     </span>
                   ) : (
@@ -1131,7 +1163,10 @@ export default function App() {
           )}
 
           {!bothHidden && (
-            <div className="workspace-split flex-1 min-h-0 flex flex-col overflow-hidden">
+            <div
+              ref={splitContainerRef}
+              className="workspace-split flex-1 min-h-0 flex flex-col overflow-hidden"
+            >
               <LiveChart
                 ref={chartRef}
                 theme={effectiveTheme}
@@ -1148,8 +1183,48 @@ export default function App() {
                 lastFlash={snapshot.lastFlash}
                 delta5s={orderFlow.delta5s}
                 fullHeight={!showHeatmap}
+                splitRatioPct={showChart && showHeatmap ? splitRatioPct : undefined}
                 visible={showChart}
               />
+
+              {/* Draggable Split-View Handle (visible in vertical split mode) */}
+              {showChart && showHeatmap && (
+                <div
+                  role="separator"
+                  aria-orientation="horizontal"
+                  aria-label="Grafik ve ısı haritası boyut ayırıcısı (çift dokun: sıfırla)"
+                  aria-valuemin={28}
+                  aria-valuemax={74}
+                  aria-valuenow={Math.round(splitRatioPct)}
+                  onPointerDown={(e) => {
+                    splitDraggingRef.current = true;
+                    e.currentTarget.setPointerCapture(e.pointerId);
+                  }}
+                  onPointerMove={(e) => {
+                    if (!splitDraggingRef.current || !splitContainerRef.current) return;
+                    const rect = splitContainerRef.current.getBoundingClientRect();
+                    if (rect.height <= 0) return;
+                    const pct = ((e.clientY - rect.top) / rect.height) * 100;
+                    setSplitRatioPct(Math.max(28, Math.min(74, pct)));
+                  }}
+                  onPointerUp={() => {
+                    if (splitDraggingRef.current) {
+                      splitDraggingRef.current = false;
+                      triggerHaptic(6);
+                    }
+                  }}
+                  onPointerCancel={() => {
+                    splitDraggingRef.current = false;
+                  }}
+                  onDoubleClick={() => {
+                    triggerHaptic(8);
+                    setSplitRatioPct(54);
+                  }}
+                  className="md:hidden shrink-0 h-[18px] flex items-center justify-center bg-[var(--panel-bg)] border-y border-[var(--border)]/80 cursor-row-resize touch-none select-none active:bg-[var(--primary-soft)]/40 transition-colors"
+                >
+                  <span className="w-8 h-1 rounded-full bg-[var(--border-strong)]" aria-hidden="true" />
+                </div>
+              )}
 
               <div
                 ref={heatmapAnchorRef}
@@ -1163,6 +1238,7 @@ export default function App() {
                   anomalyReport={snapshot.anomalyReport}
                   visible={showHeatmap}
                   fullHeight={heatmapOnly}
+                  splitRatioPct={showChart && showHeatmap ? splitRatioPct : undefined}
                   currentPrice={marketData.price}
                   connectionStatus={snapshot.connectionStatus}
                   connectionMessage={snapshot.connectionMessage}
@@ -1176,12 +1252,20 @@ export default function App() {
           {bothHidden && (
             <div className="flex-1 flex flex-col items-center justify-center gap-3 p-6 text-center text-[var(--text-secondary)]">
               <p className="text-[13px] font-medium">
-                GRAFİK VE ISI HARİTASI KAPALI — üst çubuktaki butonlarla tekrar açabilirsiniz.
+                <span className="hidden md:inline">
+                  GRAFİK VE ISI HARİTASI KAPALI — üst çubuktaki butonlarla tekrar açabilirsiniz.
+                </span>
+                <span className="md:hidden">
+                  Grafik ve ısı haritası kapalı — aşağıdaki butonlarla veya alt görünüm seçiciyle açabilirsiniz.
+                </span>
               </p>
-              <div className="flex gap-2">
+              <div className="flex flex-wrap justify-center gap-2">
                 <button
                   type="button"
-                  onClick={() => setShowChart(true)}
+                  onClick={() => {
+                    triggerHaptic(6);
+                    setShowChart(true);
+                  }}
                   className="term-btn term-btn-lg term-btn-active"
                 >
                   GRAFİK AÇ

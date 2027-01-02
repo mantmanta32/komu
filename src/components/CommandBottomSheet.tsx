@@ -225,6 +225,9 @@ export function CommandBottomSheet({
     }
   };
 
+  const scrimOpacity =
+    dragOffsetPx > 0 ? Math.max(0.15, 0.5 - dragOffsetPx / 480) : 0.5;
+
   return (
     <div
       className="mobile-command-sheet fixed inset-0 z-[2100] md:hidden flex items-end"
@@ -232,18 +235,23 @@ export function CommandBottomSheet({
       aria-modal="true"
       aria-label="Komuta paneli"
     >
-      {/* Semi-transparent scrim */}
+      {/* Dynamic opacity scrim */}
       <div
-        className="absolute inset-0 bg-black/50 backdrop-blur-[1px]"
+        className="absolute inset-0 backdrop-blur-[2px] transition-opacity duration-200"
+        style={{ backgroundColor: `rgba(0, 0, 0, ${scrimOpacity.toFixed(2)})` }}
         onClick={onClose}
       />
 
       {/* Bottom Sheet */}
       <section
-        className="relative w-full flex flex-col rounded-t-2xl border-t border-x border-[var(--border-strong)] bg-[var(--panel-bg)] shadow-2xl overflow-hidden transition-[height] duration-200 ease-out"
+        className="relative w-full flex flex-col rounded-t-2xl border-t border-x border-[var(--border-strong)] obsidian-glass shadow-2xl overflow-hidden"
         style={{
           height: `${baseHeightVh}dvh`,
           transform: translateStyle,
+          transition:
+            dragOffsetPx !== 0
+              ? 'none'
+              : 'height 260ms cubic-bezier(0.22, 1, 0.36, 1), transform 260ms cubic-bezier(0.22, 1, 0.36, 1)',
           paddingBottom: 'env(safe-area-inset-bottom)',
         }}
       >
@@ -655,6 +663,46 @@ export function CommandBottomSheet({
 
           {activeTab === 'risk' && (
             <div className="space-y-3 font-mono-tabular">
+              {/* Bidirectional Tug-of-War Momentum Bar */}
+              <div className="px-3 py-2.5 rounded-xl border border-[var(--border)] bg-[var(--input-bg)] space-y-1.5">
+                <div className="flex items-center justify-between text-[10px]">
+                  <span className="font-bold text-[var(--negative)]">
+                    SAT {confluence.sellScore}/{confluence.sellThreshold}
+                  </span>
+                  <span className="text-[9px] text-[var(--text-muted)] uppercase tracking-wider">
+                    Momentum Dengesi
+                  </span>
+                  <span className="font-bold text-[var(--positive)]">
+                    AL {confluence.buyScore}/{confluence.buyThreshold}
+                  </span>
+                </div>
+                <div className="relative h-2.5 w-full rounded-full bg-[var(--border)] overflow-hidden">
+                  {/* Center neutral axis */}
+                  <span
+                    className="absolute top-0 bottom-0 left-1/2 -translate-x-1/2 w-[1.5px] bg-[var(--text-muted)]/70 z-10"
+                    aria-hidden="true"
+                  />
+                  {/* Sell bar growing left from center */}
+                  <div
+                    className="absolute top-0 bottom-0 right-1/2 origin-right transition-transform duration-150 bg-[var(--negative)] rounded-l-full"
+                    style={{
+                      width: '50%',
+                      transform: `scaleX(${sellChargeRatio})`,
+                      boxShadow: sellChargeRatio >= 1 ? '0 0 10px var(--negative)' : undefined,
+                    }}
+                  />
+                  {/* Buy bar growing right from center */}
+                  <div
+                    className="absolute top-0 bottom-0 left-1/2 origin-left transition-transform duration-150 bg-[var(--positive)] rounded-r-full"
+                    style={{
+                      width: '50%',
+                      transform: `scaleX(${buyChargeRatio})`,
+                      boxShadow: buyChargeRatio >= 1 ? '0 0 10px var(--positive)' : undefined,
+                    }}
+                  />
+                </div>
+              </div>
+
               {/* Confluence charge meters */}
               <div className="space-y-2.5">
                 <div className="space-y-1">

@@ -49,6 +49,7 @@ interface OrderBookHeatmapProps {
   anomalyReport?: MarketAnomalyReport;
   visible: boolean;
   fullHeight: boolean;
+  splitRatioPct?: number;
   currentPrice: number;
   connectionStatus?: ConnectionStatus;
   connectionMessage?: string;
@@ -75,6 +76,7 @@ export const OrderBookHeatmap = forwardRef<OrderBookHeatmapHandle, OrderBookHeat
       anomalyReport,
       visible,
       fullHeight,
+      splitRatioPct,
       currentPrice,
       connectionStatus = 'offline',
       connectionMessage = 'BAĞLANTI YOK',
@@ -763,7 +765,9 @@ export const OrderBookHeatmap = forwardRef<OrderBookHeatmapHandle, OrderBookHeat
         } ${
           fullHeight
             ? 'workspace-heatmap-pane-full flex-1 h-auto max-md:min-h-[300px]'
-            : 'flex-[0_0_210px] h-[210px] max-md:flex-[1_1_auto] max-md:h-auto max-md:min-h-[180px] max-md:max-h-[44dvh]'
+            : splitRatioPct !== undefined
+              ? 'flex-1 h-auto min-h-[140px]'
+              : 'flex-[0_0_210px] h-[210px] max-md:flex-[1_1_auto] max-md:h-auto max-md:min-h-[180px] max-md:max-h-[44dvh]'
         }`}
       >
         <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 px-2.5 sm:px-3 py-1 border-b border-[var(--border)] shrink-0">

@@ -689,23 +689,26 @@ export function SettingsModal({
                     const checked = Boolean(draft.activeStrategies[strat.key]);
                     const attr = attrMap.get(strat.key);
                     return (
-                      <label
+                      <button
                         key={strat.key}
-                        className="flex items-start gap-2 p-1.5 rounded border border-transparent hover:border-[var(--border)] hover:bg-[var(--hover-bg)] cursor-pointer transition-colors"
+                        type="button"
+                        role="switch"
+                        aria-checked={checked}
+                        onClick={() => {
+                          const val = !checked;
+                          triggerHaptic(6);
+                          setDraft((p) => ({
+                            ...p,
+                            activeStrategies: { ...p.activeStrategies, [strat.key]: val },
+                          }));
+                          onToggleStrategyLive(strat.key, val);
+                        }}
+                        className={`w-full text-left flex items-center justify-between gap-3 px-2.5 py-2 min-h-[48px] rounded-xl border transition-colors cursor-pointer touch-manipulation ${
+                          checked
+                            ? 'border-[var(--primary)]/50 bg-[var(--primary-soft)]/35'
+                            : 'border-[var(--border)] bg-[var(--input-bg)]/50 hover:border-[var(--border-strong)]'
+                        }`}
                       >
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={(e) => {
-                            const val = e.target.checked;
-                            setDraft((p) => ({
-                              ...p,
-                              activeStrategies: { ...p.activeStrategies, [strat.key]: val },
-                            }));
-                            onToggleStrategyLive(strat.key, val);
-                          }}
-                          className="mt-0.5 accent-[var(--primary)] cursor-pointer shrink-0"
-                        />
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center justify-between gap-2">
                             <span className="text-[11px] font-semibold text-[var(--text-main)] truncate">
@@ -721,13 +724,39 @@ export function SettingsModal({
                             >
                               +{strat.defaultWeight}p
                               {attr && attr.wins + attr.losses > 0 && ` · %${attr.winRate.toFixed(0)}`}
+                              {attr && attr.closed > 0 && (
+                                <strong
+                                  className="ml-1"
+                                  style={{
+                                    color:
+                                      attr.avgR >= 0 ? 'var(--positive)' : 'var(--negative)',
+                                  }}
+                                >
+                                  {attr.avgR >= 0 ? '+' : ''}
+                                  {attr.avgR.toFixed(1)}R
+                                </strong>
+                              )}
                             </span>
                           </div>
-                          <p className="text-[10px] text-[var(--text-secondary)] leading-snug">
+                          <p className="text-[10px] text-[var(--text-secondary)] leading-snug mt-0.5">
                             {strat.shortDesc}
                           </p>
                         </div>
-                      </label>
+
+                        {/* iOS-style Sliding Switch */}
+                        <span
+                          className={`relative inline-flex items-center w-9 h-5 rounded-full shrink-0 transition-colors duration-150 ${
+                            checked ? 'bg-[var(--primary)]' : 'bg-[var(--border-strong)]'
+                          }`}
+                          aria-hidden="true"
+                        >
+                          <span
+                            className={`inline-block w-3.5 h-3.5 rounded-full bg-white shadow-sm transform transition-transform duration-150 ${
+                              checked ? 'translate-x-[19px]' : 'translate-x-[3px]'
+                            }`}
+                          />
+                        </span>
+                      </button>
                     );
                   })}
                 </div>
@@ -997,8 +1026,93 @@ export function SettingsModal({
               </div>
             )}
 
-            {/* Table */}
-            <div className="max-h-[260px] overflow-auto rounded border border-[var(--border)]">
+            {/* Mobile Card List (no horizontal table scroll) */}
+            <div className="md:hidden space-y-2 max-h-[340px] overflow-y-auto">
+              {signals.length === 0 ? (
+                <div className="py-6 text-center text-[12px] text-[var(--text-secondary)] rounded-xl border border-[var(--border)] bg-[var(--input-bg)]">
+                  Henüz kayıtlı sinyal yok. Sistemi başlatın ve strateji uyumunu izleyin.
+                </div>
+              ) : (
+                signals.map((s) => (
+                  <div
+                    key={`m_${s.id}`}
+                    className="rounded-xl border border-[var(--border)] bg-[var(--panel-elevated)] p-2.5 space-y-2 font-mono-tabular text-[11px]"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span
+                          className="font-bold"
+                          style={{ color: s.direction === 'buy' ? 'var(--positive)' : 'var(--negative)' }}
+                        >
+                          {s.direction === 'buy' ? 'AL' : 'SAT'}
+                        </span>
+                        <span className="font-semibold text-[var(--text-main)]">{s.symbol}</span>
+                        <span className="text-[10px] text-[var(--text-muted)]">Skor {s.score}</span>
+                      </div>
+                      <span className="text-[10px] text-[var(--text-muted)] shrink-0">
+                        {formatTime(s.timestamp)}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-3 gap-2 text-[10px]">
+                      <div>
+                        <span className="text-[var(--text-muted)] block">Giriş</span>
+                        <strong>{formatPrice(s.price)}</strong>
+                      </div>
+                      <div>
+                        <span className="text-[var(--text-muted)] block">TP</span>
+                        <strong className="text-[var(--positive)]">{formatPrice(s.tp)}</strong>
+                      </div>
+                      <div>
+                        <span className="text-[var(--text-muted)] block">SL</span>
+                        <strong className="text-[var(--negative)]">{formatPrice(s.sl)}</strong>
+                      </div>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-[var(--border)]">
+                      <span className="text-[10px] font-semibold uppercase text-[var(--text-secondary)]">
+                        {s.status}
+                      </span>
+                      {s.status === 'active' ? (
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              triggerHaptic(8);
+                              onManualMarkSignal(s.id, 'tp');
+                            }}
+                            className="px-3.5 min-h-[44px] text-[11px] font-bold rounded-lg border border-[var(--positive)] text-[var(--positive)] hover:bg-[var(--positive)] hover:text-white cursor-pointer touch-manipulation"
+                          >
+                            TP
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              triggerHaptic(8);
+                              onManualMarkSignal(s.id, 'sl');
+                            }}
+                            className="px-3.5 min-h-[44px] text-[11px] font-bold rounded-lg border border-[var(--negative)] text-[var(--negative)] hover:bg-[var(--negative)] hover:text-white cursor-pointer touch-manipulation"
+                          >
+                            SL
+                          </button>
+                        </div>
+                      ) : (
+                        <span
+                          className="font-bold text-[11px]"
+                          style={{
+                            color:
+                              (s.realizedPct ?? 0) >= 0 ? 'var(--positive)' : 'var(--negative)',
+                          }}
+                        >
+                          {formatPercent(s.realizedPct)} ({(s.realizedR ?? 0).toFixed(2)}R)
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+
+            {/* Desktop Table */}
+            <div className="hidden md:block max-h-[260px] overflow-auto rounded-xl border border-[var(--border)]">
               <table className="w-full border-collapse text-[11px] font-mono-tabular">
                 <thead className="sticky top-0 bg-[var(--panel-elevated)] border-b border-[var(--border)] text-[var(--text-secondary)]">
                   <tr>
@@ -1083,14 +1197,14 @@ export function SettingsModal({
                                 <button
                                   type="button"
                                   onClick={() => onManualMarkSignal(s.id, 'tp')}
-                                  className="px-1.5 py-0.5 text-[9px] rounded border border-[var(--positive)] text-[var(--positive)] hover:bg-[var(--positive)] hover:text-white cursor-pointer"
+                                  className="px-2 py-1 min-h-[28px] text-[10px] font-semibold rounded-lg border border-[var(--positive)] text-[var(--positive)] hover:bg-[var(--positive)] hover:text-white cursor-pointer"
                                 >
                                   TP
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => onManualMarkSignal(s.id, 'sl')}
-                                  className="px-1.5 py-0.5 text-[9px] rounded border border-[var(--negative)] text-[var(--negative)] hover:bg-[var(--negative)] hover:text-white cursor-pointer"
+                                  className="px-2 py-1 min-h-[28px] text-[10px] font-semibold rounded-lg border border-[var(--negative)] text-[var(--negative)] hover:bg-[var(--negative)] hover:text-white cursor-pointer"
                                 >
                                   SL
                                 </button>

@@ -108,7 +108,7 @@ export function MobileBottomNav({
 
   return (
     <nav
-      className="mobile-bottom-nav fixed bottom-0 left-0 right-0 z-[1200] md:hidden border-t border-[var(--border-strong)]/80 bg-[var(--panel-bg)]/85 backdrop-blur-xl surface-bevel pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]"
+      className="mobile-bottom-nav fixed bottom-0 left-0 right-0 z-[1200] md:hidden border-t border-[var(--border-strong)]/80 obsidian-glass pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]"
       aria-label="Mobil alt navigasyon"
     >
       <div className="mobile-bottom-nav-inner grid grid-cols-5 h-[58px] sm:h-[54px]">

@@ -42,6 +42,7 @@ interface LiveChartProps {
   lastFlash: { type: 'buy' | 'sell' | 'tp' | 'sl' | 'war'; ts: number } | null;
   delta5s?: number;
   fullHeight?: boolean;
+  splitRatioPct?: number;
   visible: boolean;
 }
 
@@ -84,6 +85,7 @@ export const LiveChart = forwardRef<LiveChartHandle, LiveChartProps>(function Li
     lastFlash,
     delta5s = 0,
     fullHeight = false,
+    splitRatioPct,
     visible,
   },
   ref
@@ -823,9 +825,16 @@ export const LiveChart = forwardRef<LiveChartHandle, LiveChartProps>(function Li
       className={`workspace-chart-pane relative flex-1 min-h-0 overflow-hidden ${
         fullHeight
           ? 'max-md:min-h-[300px]'
-          : 'max-md:flex-[1_1_48dvh] max-md:min-h-[220px] max-md:max-h-[48dvh]'
+          : splitRatioPct !== undefined
+            ? 'max-md:flex-none max-md:min-h-[160px]'
+            : 'max-md:flex-[1_1_48dvh] max-md:min-h-[220px] max-md:max-h-[48dvh]'
       } ${visible ? 'flex' : 'hidden'}`}
-      style={{ background: 'transparent' }}
+      style={{
+        background: 'transparent',
+        ...( !fullHeight && splitRatioPct !== undefined
+          ? ({ flex: `0 0 ${splitRatioPct}%` } as React.CSSProperties)
+          : {}),
+      }}
     >
       <div ref={containerRef} className="w-full h-full" />
 
