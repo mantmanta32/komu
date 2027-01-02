@@ -208,9 +208,12 @@ export class TradingEngine {
   private uiEmitTimer: ReturnType<typeof setInterval> | null = null;
   private analysisTimer: ReturnType<typeof setInterval> | null = null;
   private derivativesTimer: ReturnType<typeof setInterval> | null = null;
+  private staleWatchdogTimer: ReturnType<typeof setInterval> | null = null;
 
   private combatModeActive = false;
   private lastUpdateTs = 0;
+  private lastMessageTs = 0;
+  private isStaleData = false;
   private lastTradeTs = 0;
   private lastFlash: { type: 'buy' | 'sell' | 'tp' | 'sl' | 'war'; ts: number } | null = null;
   private dirty = true;
@@ -367,6 +370,7 @@ export class TradingEngine {
       combatModeActive: this.combatModeActive,
       candleCount: this.candles.length,
       lastUpdateTs: this.lastUpdateTs,
+      isStaleData: this.isStaleData,
       lastFlash: this.lastFlash,
     };
   }
@@ -471,6 +475,24 @@ export class TradingEngine {
         void this.refreshDerivatives();
       }, 15_000);
 
+      if (this.staleWatchdogTimer) clearInterval(this.staleWatchdogTimer);
+      this.staleWatchdogTimer = setInterval(() => {
+        if (!this.isRunning || this.connectionStatus !== 'online' || this.lastMessageTs <= 0) return;
+        const ageMs = Date.now() - this.lastMessageTs;
+        if (ageMs >= 5000) {
+          this.isStaleData = true;
+          this.connectionStatus = 'reconnecting';
+          this.connectionMessage = 'VERİ BAYAT — YENİDEN BAĞLANIYOR';
+          this.connectionErrorReason = '5 saniyedir veri alınamadı, bağlantı yenileniyor.';
+          this.notify('Veri akışı kesildi', 'warning', '5 sn veri gelmedi, yeniden bağlanılıyor');
+          this.connectWebSocket();
+          this.emitNow();
+        } else if (ageMs >= 3000 && !this.isStaleData) {
+          this.isStaleData = true;
+          this.emitNow();
+        }
+      }, 1000);
+
       this.emitNow();
     } catch (err) {
       this.isRunning = false;
@@ -506,6 +528,11 @@ export class TradingEngine {
       clearInterval(this.derivativesTimer);
       this.derivativesTimer = null;
     }
+    if (this.staleWatchdogTimer) {
+      clearInterval(this.staleWatchdogTimer);
+      this.staleWatchdogTimer = null;
+    }
+    this.isStaleData = false;
     this.connectionStatus = 'offline';
     this.connectionMessage = 'BAĞLANTI KESİLDİ';
     this.connectionErrorReason = null;
@@ -514,6 +541,17 @@ export class TradingEngine {
     }
     this.notify('Sistem durduruldu', 'danger');
     this.emitNow();
+  }
+
+  public handleVisibilityResume(): void {
+    if (!this.isRunning) return;
+    const ageMs = this.lastMessageTs > 0 ? Date.now() - this.lastMessageTs : Infinity;
+    if (ageMs > 4000 || this.connectionStatus !== 'online' || !this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      this.isStaleData = false;
+      this.notify('Arka plandan dönüldü, veri yenileniyor', 'info');
+      void this.syncDepthSnapshot();
+      this.connectWebSocket();
+    }
   }
 
   public async changeSymbol(newSymbol: string): Promise<void> {
@@ -598,6 +636,8 @@ export class TradingEngine {
     ws.onopen = () => {
       this.wsConnectedOnce = true;
       this.reconnectAttempts = 0;
+      this.lastMessageTs = Date.now();
+      this.isStaleData = false;
       this.connectionStatus = 'online';
       this.connectionMessage = `BAĞLI (${this.currentSymbol} · ${this.feedSource})`;
       this.connectionErrorReason = null;
@@ -606,6 +646,10 @@ export class TradingEngine {
     };
 
     ws.onmessage = (event) => {
+      this.lastMessageTs = Date.now();
+      if (this.isStaleData) {
+        this.isStaleData = false;
+      }
       try {
         const payload = JSON.parse(event.data as string) as { stream?: string; data?: Record<string, unknown> };
         if (payload.stream && payload.data) {

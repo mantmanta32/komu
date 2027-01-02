@@ -166,6 +166,78 @@ export default function App() {
     });
   }, [snapshot?.connectionStatus]);
 
+  // Handle background -> foreground resume and Screen Wake Lock while running
+  useEffect(() => {
+    let wakeLock: WakeLockSentinel | null = null;
+    const isRunning = Boolean(snapshot?.isRunning);
+
+    const acquireWakeLock = async () => {
+      if (!isRunning || document.visibilityState !== 'visible') return;
+      try {
+        if ('wakeLock' in navigator && navigator.wakeLock) {
+          wakeLock = await navigator.wakeLock.request('screen');
+        }
+      } catch {
+        // Ignore unsupported or battery-saver wakeLock rejections
+      }
+    };
+
+    const releaseWakeLock = async () => {
+      if (wakeLock) {
+        try {
+          await wakeLock.release();
+        } catch {
+          // ignore
+        }
+        wakeLock = null;
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        engineRef.current?.handleVisibilityResume();
+        void acquireWakeLock();
+      } else {
+        void releaseWakeLock();
+      }
+    };
+
+    const handleOnline = () => {
+      engineRef.current?.handleVisibilityResume();
+    };
+
+    if (isRunning) {
+      void acquireWakeLock();
+    }
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('online', handleOnline);
+
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('online', handleOnline);
+      void releaseWakeLock();
+    };
+  }, [snapshot?.isRunning]);
+
+  // Android back button closes open panels/drawers before exiting app
+  useEffect(() => {
+    const anyOpen = settingsOpen || signalsOpen || mobileCommandOpen;
+    if (!anyOpen) return;
+
+    window.history.pushState({ komutaPanel: true }, '');
+    const handlePopState = () => {
+      if (settingsOpen) setSettingsOpen(false);
+      else if (signalsOpen) setSignalsOpen(false);
+      else if (mobileCommandOpen) setMobileCommandOpen(false);
+    };
+
+    window.addEventListener('popstate', handlePopState);
+    return () => {
+      window.removeEventListener('popstate', handlePopState);
+    };
+  }, [settingsOpen, signalsOpen, mobileCommandOpen]);
+
   // Bind imperative high-frequency chart & heatmap callbacks
   useEffect(() => {
     const engine = engineRef.current;
@@ -1109,52 +1181,28 @@ export default function App() {
           )}
         </header>
 
-        {/* Mobile Focus Mode Segmented Control (Grafik | Bölünmüş | Isı) */}
-        <div
-          className="flex md:hidden items-center p-1 rounded-xl border border-[var(--border)] bg-[var(--panel-bg)]/85 backdrop-blur-md surface-bevel shrink-0 gap-1"
-          role="tablist"
-          aria-label="Görünüm modu"
-        >
-          {([
-            ['chart', 'Grafik'],
-            ['split', 'Bölünmüş'],
-            ['heatmap', 'Isı'],
-          ] as const).map(([modeKey, label]) => {
-            const active = mobileViewMode === modeKey;
-            return (
-              <button
-                key={modeKey}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => setMobileViewMode(modeKey)}
-                className={`flex-1 min-h-[36px] py-1 px-2 rounded-lg text-[11px] font-semibold whitespace-nowrap cursor-pointer touch-manipulation transition-all duration-150 ${
-                  active
-                    ? 'bg-[var(--primary-soft)] text-[var(--primary)] border border-[var(--primary)]/60 shadow-sm'
-                    : 'text-[var(--text-secondary)] border border-transparent hover:text-[var(--text-main)]'
-                }`}
-              >
-                {label}
-              </button>
-            );
-          })}
-        </div>
-
         {/* 3. MAIN WORKSPACE — Chart + Order Book Heatmap */}
         <main
-          className={`workspace-main-landscape flex-1 min-h-0 flex flex-col rounded-2xl border border-[var(--border)] bg-[var(--panel-bg)] surface-bevel overflow-hidden ${
+          className={`workspace-main-landscape flex-1 min-h-0 flex flex-col rounded-2xl border border-[var(--border)] bg-[var(--panel-bg)] surface-bevel overflow-hidden transition-opacity duration-300 ${
+            snapshot.isStaleData ? 'opacity-70' : ''
+          } ${
             bothHidden ? '' : 'max-md:min-h-0'
           }`}
         >
+          {snapshot.isStaleData && (
+            <div className="flex items-center justify-center gap-2 px-3 py-1 bg-[var(--negative-soft)] border-b border-[var(--negative)]/40 text-[11px] font-mono-tabular font-bold text-[var(--negative)] shrink-0">
+              <span>VERİ BAYAT — YENİDEN BAĞLANILIYOR</span>
+            </div>
+          )}
           {!snapshot.isRunning && snapshot.candleCount === 0 && !bothHidden && (
-            <div className="flex items-center justify-between gap-3 px-3 py-2 border-b border-[var(--border)] bg-[var(--panel-elevated)] shrink-0">
+            <div className="hidden md:flex items-center justify-between gap-3 px-3 py-2 border-b border-[var(--border)] bg-[var(--panel-elevated)] shrink-0">
               <div className="text-[11px] text-[var(--text-secondary)]">
                 Canlı Binance piyasasına bağlanmak için başlatın — {ALL_STRATEGY_KEYS.length} kantitatif strateji ve emir defteri ısı haritası hazır.
               </div>
               <button
                 type="button"
                 onClick={handleStart}
-                className="term-btn term-btn-lg term-btn-success px-3.5 text-[10px]"
+                className="term-btn term-btn-lg term-btn-success px-3.5 text-[11px]"
               >
                 <Play size={12} />
                 SİSTEMİ BAŞLAT

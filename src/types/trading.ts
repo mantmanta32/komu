@@ -477,6 +477,7 @@ export interface EngineSnapshot {
   combatModeActive: boolean;
   candleCount: number;
   lastUpdateTs: number;
+  isStaleData: boolean;
   lastFlash: { type: 'buy' | 'sell' | 'tp' | 'sl' | 'war'; ts: number } | null;
 }
 
