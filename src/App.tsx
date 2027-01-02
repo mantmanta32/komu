@@ -9,7 +9,6 @@ import {
   Moon,
   Flame,
   Trash2,
-  Terminal,
   ChevronUp,
   ChevronDown,
 } from 'lucide-react';
@@ -23,6 +22,7 @@ import {
   type ToastNotification,
 } from './types/trading';
 import { TradingEngine } from './lib/tradingEngine';
+import { triggerHaptic } from './lib/audioEngine';
 import type { StorageStats } from './lib/storageDb';
 import { ALL_STRATEGY_KEYS } from './lib/strategyMeta';
 import { formatCompactNumber, formatPercent, formatPrice } from './lib/formatters';
@@ -49,6 +49,8 @@ export default function App() {
   const engineRef = useRef<TradingEngine | null>(null);
   const tickerPriceRef = useRef<HTMLSpanElement | null>(null);
   const headerPriceRef = useRef<HTMLSpanElement | null>(null);
+  const desktopHeaderPriceRef = useRef<HTMLSpanElement | null>(null);
+  const headerPriceWrapRef = useRef<HTMLDivElement | null>(null);
   const commandPriceRef = useRef<HTMLDivElement | null>(null);
   const heatmapAnchorRef = useRef<HTMLDivElement | null>(null);
   const toastTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
@@ -188,6 +190,16 @@ export default function App() {
         headerPriceRef.current.textContent = formatted;
         headerPriceRef.current.style.color = color;
       }
+      if (desktopHeaderPriceRef.current) {
+        desktopHeaderPriceRef.current.textContent = formatted;
+        desktopHeaderPriceRef.current.style.color = color;
+      }
+      if (headerPriceWrapRef.current && price !== prevPrice && prevPrice > 0) {
+        const el = headerPriceWrapRef.current;
+        el.classList.remove('anim-tick-up', 'anim-tick-down');
+        void el.offsetWidth;
+        el.classList.add(price > prevPrice ? 'anim-tick-up' : 'anim-tick-down');
+      }
       if (commandPriceRef.current) {
         commandPriceRef.current.textContent = formatted;
         commandPriceRef.current.style.color = color;
@@ -224,11 +236,13 @@ export default function App() {
   };
 
   const handleStart = () => {
+    triggerHaptic(10);
     setHeaderExpanded(true);
     void engineRef.current?.start();
   };
 
   const handleStop = () => {
+    triggerHaptic(8);
     engineRef.current?.stop();
   };
 
@@ -327,9 +341,37 @@ export default function App() {
 
   const heatmapOnly = !showChart && showHeatmap;
   const bothHidden = !showChart && !showHeatmap;
+  const mobileViewMode: 'chart' | 'split' | 'heatmap' =
+    showChart && !showHeatmap ? 'chart' : !showChart && showHeatmap ? 'heatmap' : 'split';
+
+  const setMobileViewMode = (mode: 'chart' | 'split' | 'heatmap') => {
+    triggerHaptic(6);
+    if (mode === 'chart') {
+      setShowChart(true);
+      setShowHeatmap(false);
+      setMobileActivePanel('chart');
+    } else if (mode === 'heatmap') {
+      setShowChart(false);
+      setShowHeatmap(true);
+      setMobileActivePanel('heatmap');
+    } else {
+      setShowChart(true);
+      setShowHeatmap(true);
+      setMobileActivePanel('chart');
+    }
+  };
 
   return (
     <div className="flex flex-col h-dvh w-full overflow-hidden overscroll-contain bg-[var(--bg)] text-[var(--text-main)]">
+      {/* War Mode Ambient Screen Vignette */}
+      {snapshot.combatModeActive && (
+        <div
+          className="pointer-events-none fixed inset-0 z-[1040] anim-war-vignette"
+          style={{ boxShadow: 'inset 0 0 48px rgba(244, 63, 94, 0.22)' }}
+          aria-hidden="true"
+        />
+      )}
+
       {/* 1. SUPER TOP TICKER BAR (hidden on mobile where the single header already shows symbol & price) */}
       <div className="hidden md:flex fixed top-0 left-0 right-0 z-[1100] pt-[env(safe-area-inset-top)] h-[calc(var(--ticker-height)+env(safe-area-inset-top))] items-center justify-center gap-2.5 sm:gap-4 px-3 pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] border-b border-[var(--border)] bg-[var(--panel-bg)] text-[12px] font-mono-tabular font-semibold">
         {snapshot.connectionStatus === 'online' ? (
@@ -380,12 +422,13 @@ export default function App() {
       </div>
 
       {/* Main Content Container below fixed ticker (desktop) / safe-area top (mobile) */}
-      <div className="mobile-scroll-shell flex flex-col flex-1 min-h-0 mt-0 pt-[max(0.375rem,env(safe-area-inset-top))] md:mt-[calc(var(--ticker-height)+env(safe-area-inset-top))] md:pt-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))] max-md:pb-[calc(62px+env(safe-area-inset-bottom))] pl-[max(0.375rem,env(safe-area-inset-left))] pr-[max(0.375rem,env(safe-area-inset-right))] gap-1.5 max-md:overflow-y-auto max-md:overscroll-contain">
+      <div className="mobile-scroll-shell flex flex-col flex-1 min-h-0 mt-0 pt-[max(0.375rem,env(safe-area-inset-top))] md:mt-[calc(var(--ticker-height)+env(safe-area-inset-top))] md:pt-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))] max-md:pb-[calc(66px+env(safe-area-inset-bottom))] pl-[max(0.375rem,env(safe-area-inset-left))] pr-[max(0.375rem,env(safe-area-inset-right))] gap-1.5 max-md:overflow-y-auto max-md:overscroll-contain">
         {/* 2. HEADER & COLLAPSIBLE COMMAND BAR */}
-        <header className="sticky top-0 z-[1050] shrink-0 rounded-md border border-[var(--border)] bg-[var(--panel-bg)] overflow-hidden">
+        <header className="sticky top-0 z-[1050] shrink-0 rounded-2xl border border-[var(--border)]/90 bg-[var(--panel-bg)]/88 backdrop-blur-xl surface-bevel overflow-hidden">
           <div
             onClick={(e) => {
               if ((e.target as HTMLElement).closest('.header-actions')) return;
+              triggerHaptic(6);
               if (
                 window.matchMedia('(max-width: 767px), (orientation: landscape) and (max-height: 520px)').matches
               ) {
@@ -395,15 +438,120 @@ export default function App() {
               }
             }}
             title="KOMUTA panelini aç / kapat"
-            className="landscape-header-row flex items-center justify-between gap-2 sm:gap-3 px-3 py-1 min-h-[var(--header-min-height)] cursor-pointer select-none"
+            className="landscape-header-row flex items-center justify-between gap-2 sm:gap-3 px-2.5 sm:px-3 py-1 min-h-[48px] md:min-h-[var(--header-min-height)] cursor-pointer select-none"
           >
-            {/* Left: Fixed live symbol price readout */}
-            <div className="flex items-center gap-2.5 min-w-0 overflow-hidden">
+            {/* Mobile Unified Command Pill Left + Price Right */}
+            <div className="flex md:hidden items-center justify-between gap-2 w-full min-w-0">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    triggerHaptic(6);
+                    setMobileCommandOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 min-h-[36px] rounded-xl border border-[var(--border-strong)]/80 bg-[var(--panel-elevated)]/90 active:scale-[0.98] transition-transform cursor-pointer touch-manipulation min-w-0"
+                  aria-label="Komuta panelini aç"
+                >
+                  <span
+                    className={`w-2 h-2 rounded-full shrink-0 ${
+                      snapshot.connectionStatus === 'online' ? 'anim-live-dot' : ''
+                    }`}
+                    style={{
+                      backgroundColor:
+                        snapshot.connectionStatus === 'online'
+                          ? 'var(--positive)'
+                          : snapshot.connectionStatus === 'connecting' ||
+                              snapshot.connectionStatus === 'reconnecting'
+                            ? 'var(--neutral)'
+                            : 'var(--negative)',
+                    }}
+                  />
+                  <span className="font-display text-[15px] font-bold tracking-wider text-[var(--primary)] whitespace-nowrap">
+                    {snapshot.currentSymbol}
+                  </span>
+                  <span className="text-[10px] font-mono-tabular font-semibold text-[var(--text-secondary)] shrink-0">
+                    {snapshot.currentTimeframe}
+                  </span>
+                </button>
+
+                {snapshot.combatModeActive && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      triggerHaptic(8);
+                      engineRef.current?.deactivateCombatMode();
+                    }}
+                    className="header-actions inline-flex items-center gap-1 px-2 py-1 min-h-[32px] rounded-lg border border-[var(--negative)]/60 bg-[var(--negative-soft)] text-[10px] font-mono-tabular font-bold text-[var(--primary)] anim-war-pulse shrink-0 cursor-pointer"
+                    aria-label="Savaş modundan çık"
+                  >
+                    <Flame size={11} />
+                    <span>≥8 ×</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                <div
+                  ref={headerPriceWrapRef}
+                  className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg"
+                >
+                  <span
+                    ref={headerPriceRef}
+                    className={`font-mono-tabular text-[18px] font-bold whitespace-nowrap leading-none ${
+                      marketData.price > 0 ? '' : 'hidden'
+                    }`}
+                    style={{ color: tickColor }}
+                  >
+                    {marketData.price > 0 ? formatPrice(marketData.price) : ''}
+                  </span>
+                  {marketData.price <= 0 && (
+                    <span
+                      className="skeleton-shimmer inline-block h-[16px] w-[74px] rounded-[4px] shrink-0"
+                      aria-hidden="true"
+                    />
+                  )}
+                  {marketData.price > 0 ? (
+                    <span
+                      className="font-mono-tabular text-[11px] font-bold whitespace-nowrap px-1.5 py-0.5 rounded-md leading-none"
+                      style={{
+                        color:
+                          marketData.change24h > 0
+                            ? 'var(--positive)'
+                            : marketData.change24h < 0
+                              ? 'var(--negative)'
+                              : 'var(--text-secondary)',
+                        backgroundColor:
+                          marketData.change24h > 0
+                            ? 'var(--positive-soft)'
+                            : marketData.change24h < 0
+                              ? 'var(--negative-soft)'
+                              : 'transparent',
+                      }}
+                    >
+                      {formatPercent(marketData.change24h)}
+                    </span>
+                  ) : (
+                    <span
+                      className="skeleton-shimmer inline-block h-[14px] w-[42px] rounded-[4px] shrink-0"
+                      aria-hidden="true"
+                    />
+                  )}
+                </div>
+                <div className="header-actions shrink-0">
+                  <PWAInstallButton />
+                </div>
+              </div>
+            </div>
+
+            {/* Desktop Left: Fixed live symbol price readout */}
+            <div className="hidden md:flex items-center gap-2.5 min-w-0 overflow-hidden">
               <span className="font-display text-[15px] font-bold tracking-wider text-[var(--primary)] whitespace-nowrap shrink-0">
                 {snapshot.currentSymbol}
               </span>
               <span
-                ref={headerPriceRef}
+                ref={desktopHeaderPriceRef}
                 className={`font-mono-tabular text-[17px] font-bold whitespace-nowrap ${
                   marketData.price > 0 ? '' : 'hidden'
                 }`}
@@ -498,40 +646,13 @@ export default function App() {
               <PWAInstallButton />
             </div>
 
-            {/* Right: Mobile ultra-compact command controls */}
-            <div className="header-actions header-mobile-actions flex md:hidden items-center gap-1.5 shrink-0">
-              <PWAInstallButton />
-              <button
-                type="button"
-                onClick={() => setMobileCommandOpen(true)}
-                className={`term-btn px-2.5 text-[10px] ${
-                  mobileCommandOpen ? 'term-btn-active' : ''
-                }`}
-                aria-label="Komuta alt panelini aç"
-              >
-                <span
-                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                    snapshot.connectionStatus === 'online' ? 'anim-live-dot' : ''
-                  }`}
-                  style={{
-                    backgroundColor:
-                      snapshot.connectionStatus === 'online'
-                        ? 'var(--positive)'
-                        : snapshot.connectionStatus === 'connecting' ||
-                            snapshot.connectionStatus === 'reconnecting'
-                          ? 'var(--neutral)'
-                          : 'var(--negative)',
-                  }}
-                />
-                <Terminal size={12} />
-                KOMUTA
-              </button>
-            </div>
+            {/* Right: Mobile actions hidden (unified pill above handles Komuta + Install) */}
+            <div className="header-actions header-mobile-actions hidden items-center gap-1.5 shrink-0" aria-hidden="true" />
           </div>
 
-          {/* War Mode Tactical Banner */}
+          {/* War Mode Tactical Banner (Desktop only — mobile uses ambient vignette + header badge) */}
           {snapshot.combatModeActive && (
-            <div className="flex items-center justify-between gap-2 px-3 py-1.5 border-t border-[var(--border-strong)] bg-[var(--negative-soft)]">
+            <div className="hidden md:flex items-center justify-between gap-2 px-3 py-1.5 border-t border-[var(--border-strong)] bg-[var(--negative-soft)]">
               <div className="flex items-center gap-2 anim-war-pulse text-[11px] font-bold text-[var(--primary)]">
                 <Flame size={13} />
                 <span>SAVAŞ MODU AKTİF — Yüksek uyum sinyali (≥8) tespit edildi</span>
@@ -956,9 +1077,40 @@ export default function App() {
           )}
         </header>
 
+        {/* Mobile Focus Mode Segmented Control (Grafik | Bölünmüş | Isı) */}
+        <div
+          className="flex md:hidden items-center p-1 rounded-xl border border-[var(--border)] bg-[var(--panel-bg)]/85 backdrop-blur-md surface-bevel shrink-0 gap-1"
+          role="tablist"
+          aria-label="Görünüm modu"
+        >
+          {([
+            ['chart', 'Grafik'],
+            ['split', 'Bölünmüş'],
+            ['heatmap', 'Isı'],
+          ] as const).map(([modeKey, label]) => {
+            const active = mobileViewMode === modeKey;
+            return (
+              <button
+                key={modeKey}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setMobileViewMode(modeKey)}
+                className={`flex-1 min-h-[36px] py-1 px-2 rounded-lg text-[11px] font-semibold whitespace-nowrap cursor-pointer touch-manipulation transition-all duration-150 ${
+                  active
+                    ? 'bg-[var(--primary-soft)] text-[var(--primary)] border border-[var(--primary)]/60 shadow-sm'
+                    : 'text-[var(--text-secondary)] border border-transparent hover:text-[var(--text-main)]'
+                }`}
+              >
+                {label}
+              </button>
+            );
+          })}
+        </div>
+
         {/* 3. MAIN WORKSPACE — Chart + Order Book Heatmap */}
         <main
-          className={`workspace-main-landscape flex-1 min-h-0 flex flex-col rounded-md border border-[var(--border)] bg-[var(--panel-bg)] overflow-hidden ${
+          className={`workspace-main-landscape flex-1 min-h-0 flex flex-col rounded-2xl border border-[var(--border)] bg-[var(--panel-bg)] surface-bevel overflow-hidden ${
             bothHidden ? '' : 'max-md:min-h-0'
           }`}
         >

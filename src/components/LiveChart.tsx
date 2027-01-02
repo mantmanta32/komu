@@ -19,6 +19,7 @@ import type {
   TradingSignal,
 } from '../types/trading';
 import { formatCompactNumber, formatPrice, getDecimalPlaces } from '../lib/formatters';
+import { triggerHaptic } from '../lib/audioEngine';
 
 export interface LiveChartHandle {
   setFullData: (candles: Candle[], indicators: IndicatorSnapshot) => void;
@@ -921,69 +922,137 @@ export const LiveChart = forwardRef<LiveChartHandle, LiveChartProps>(function Li
         )}
       </div>
 
-      {/* Mobile compact Katmanlar + Reset triggers — top-left (keeps 44px touch area via pseudo-element) */}
-      <div className="flex md:hidden items-center gap-1.5 absolute top-2 left-2 z-30">
-        <button
-          type="button"
-          onClick={() => setLayersOpen(true)}
-          className={`relative inline-flex items-center gap-1.5 min-h-[34px] px-2.5 rounded-md border text-[11px] font-semibold font-mono-tabular shadow-sm cursor-pointer touch-manipulation transition-colors before:content-[''] before:absolute before:-inset-y-[5px] before:inset-x-0 ${
-            layersOpen
-              ? 'border-[var(--primary)] bg-[var(--primary-soft)] text-[var(--primary)]'
-              : 'border-[var(--border-strong)] bg-[var(--panel-bg)]/88 text-[var(--text-main)] backdrop-blur-sm'
-          }`}
-          aria-label="Grafik katmanlarını aç"
-        >
-          <Layers size={13} />
-          <span>Katmanlar</span>
-          <span className="text-[9px] px-1 py-0.5 rounded bg-[var(--primary-soft)] text-[var(--primary)] leading-none">
-            {activeOverlayCount}
-          </span>
-          {indicators.squeezeActive && (
-            <span
-              className="w-1.5 h-1.5 rounded-full bg-[var(--neutral)] anim-live-dot"
-              title="Squeeze Aktif"
-              aria-label="Squeeze Aktif"
-            />
-          )}
-        </button>
-        <button
-          type="button"
-          onClick={() => chartRef.current?.timeScale().fitContent()}
-          className="relative inline-flex items-center justify-center min-w-[34px] min-h-[34px] rounded-md border border-[var(--border-strong)] bg-[var(--panel-bg)]/88 text-[var(--text-secondary)] hover:text-[var(--text-main)] backdrop-blur-sm shadow-sm cursor-pointer touch-manipulation before:content-[''] before:absolute before:-inset-[5px]"
-          title="Görünümü Sıfırla (Çift dokun)"
-          aria-label="Görünümü Sıfırla"
-        >
-          <RotateCcw size={13} />
-        </button>
+      {/* Mobile Unified Top HUD Strip — merges Katmanlar + Reset + POC/VAH, morphs to Crosshair readout */}
+      <div className="flex md:hidden items-center justify-between gap-2 absolute top-1.5 left-1.5 right-1.5 z-30 min-h-[38px] px-2 py-1 rounded-xl border border-[var(--border)]/80 bg-[var(--panel-bg)]/86 backdrop-blur-md surface-bevel shadow-sm">
+        {crosshairInfo ? (
+          <div
+            className="flex items-center justify-between gap-2 w-full min-w-0 font-mono-tabular text-[10.5px]"
+            role="status"
+            aria-live="off"
+          >
+            <span className="text-[9.5px] text-[var(--text-muted)] whitespace-nowrap shrink-0">
+              {crosshairInfo.timeLabel}
+            </span>
+            <div className="flex items-center gap-2.5 min-w-0 overflow-hidden">
+              <span className="whitespace-nowrap">
+                <strong
+                  style={{
+                    color: crosshairInfo.changePct >= 0 ? 'var(--positive)' : 'var(--negative)',
+                  }}
+                >
+                  {formatPrice(crosshairInfo.price)}
+                </strong>
+              </span>
+              <span className="whitespace-nowrap">
+                <span className="text-[9px] text-[var(--text-muted)] mr-0.5">RSI</span>
+                <strong
+                  style={{
+                    color:
+                      crosshairInfo.rsi === null
+                        ? 'var(--text-secondary)'
+                        : crosshairInfo.rsi >= 70
+                          ? 'var(--negative)'
+                          : crosshairInfo.rsi <= 30
+                            ? 'var(--positive)'
+                            : 'var(--text-main)',
+                  }}
+                >
+                  {crosshairInfo.rsi !== null ? crosshairInfo.rsi.toFixed(1) : '-'}
+                </strong>
+              </span>
+              <span className="whitespace-nowrap">
+                <strong
+                  style={{
+                    color: crosshairInfo.isLiveCandle
+                      ? delta5s >= 0
+                        ? 'var(--positive)'
+                        : 'var(--negative)'
+                      : crosshairInfo.changePct >= 0
+                        ? 'var(--positive)'
+                        : 'var(--negative)',
+                  }}
+                >
+                  {crosshairInfo.isLiveCandle
+                    ? `${delta5s >= 0 ? '+' : ''}${formatCompactNumber(delta5s)}`
+                    : `${crosshairInfo.changePct >= 0 ? '+' : ''}${crosshairInfo.changePct.toFixed(2)}%`}
+                </strong>
+              </span>
+            </div>
+          </div>
+        ) : (
+          <>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic(6);
+                  setLayersOpen(true);
+                }}
+                className={`relative inline-flex items-center gap-1 min-h-[28px] px-2 rounded-lg border text-[10.5px] font-semibold font-mono-tabular cursor-pointer touch-manipulation transition-colors before:content-[''] before:absolute before:-inset-y-[8px] before:-inset-x-[4px] ${
+                  layersOpen
+                    ? 'border-[var(--primary)] bg-[var(--primary-soft)] text-[var(--primary)]'
+                    : 'border-[var(--border-strong)]/80 bg-[var(--panel-elevated)]/90 text-[var(--text-main)]'
+                }`}
+                aria-label="Grafik katmanlarını aç"
+              >
+                <Layers size={12} />
+                <span>Katmanlar</span>
+                <span className="text-[9.5px] text-[var(--primary)] font-bold">
+                  ({activeOverlayCount})
+                </span>
+                {indicators.squeezeActive && (
+                  <span
+                    className="w-1.5 h-1.5 rounded-full bg-[var(--neutral)] anim-live-dot"
+                    title="Squeeze Aktif"
+                    aria-label="Squeeze Aktif"
+                  />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic(6);
+                  chartRef.current?.timeScale().fitContent();
+                }}
+                className="relative inline-flex items-center justify-center min-w-[28px] min-h-[28px] rounded-lg border border-[var(--border-strong)]/80 bg-[var(--panel-elevated)]/90 text-[var(--text-secondary)] hover:text-[var(--text-main)] cursor-pointer touch-manipulation before:content-[''] before:absolute before:-inset-[8px]"
+                title="Görünümü Sıfırla (Çift dokun)"
+                aria-label="Görünümü Sıfırla"
+              >
+                <RotateCcw size={12} />
+              </button>
+            </div>
+
+            {overlays.volumeProfile && indicators.volumeProfile && (
+              <div className="min-w-0 font-mono-tabular text-[9.5px] text-[var(--text-secondary)] truncate whitespace-nowrap text-right">
+                <span className="text-[var(--neutral)] font-semibold">POC</span>{' '}
+                {formatPrice(indicators.volumeProfile.poc)}
+                <span className="mx-1 text-[var(--text-muted)]">·</span>
+                <span className="text-[var(--text-muted)]">VAH</span>{' '}
+                {formatPrice(indicators.volumeProfile.vah)}
+              </div>
+            )}
+          </>
+        )}
       </div>
 
-      {/* Compact single-line Volume Profile mini-readout (POC / VAH / VAL) — visible when crosshair idle */}
+      {/* Desktop compact single-line Volume Profile mini-readout (POC / VAH / VAL) */}
       {!crosshairInfo && overlays.volumeProfile && indicators.volumeProfile && (
-        <div className="pointer-events-none absolute z-20 left-2 top-[44px] max-w-[calc(100%-82px)] px-1.5 py-0.5 rounded bg-[var(--panel-bg)]/78 backdrop-blur-xs font-mono-tabular text-[9px] text-[var(--text-secondary)] truncate whitespace-nowrap">
-          <span className="text-[var(--neutral)] font-semibold">
-            <span className="hidden sm:inline">POC</span>
-            <span className="sm:hidden">P</span>
-          </span>{' '}
+        <div className="hidden md:block pointer-events-none absolute z-20 left-2 top-[46px] max-w-[calc(100%-82px)] px-2 py-0.5 rounded-lg bg-[var(--panel-bg)]/80 backdrop-blur-xs font-mono-tabular text-[9.5px] text-[var(--text-secondary)] truncate whitespace-nowrap">
+          <span className="text-[var(--neutral)] font-semibold">POC</span>{' '}
           {formatPrice(indicators.volumeProfile.poc)}
           <span className="mx-1 text-[var(--text-muted)]">·</span>
-          <span className="text-[var(--text-muted)]">
-            <span className="hidden sm:inline">VAH</span>
-            <span className="sm:hidden">H</span>
-          </span>{' '}
+          <span className="text-[var(--text-muted)]">VAH</span>{' '}
           {formatPrice(indicators.volumeProfile.vah)}
           <span className="mx-1 text-[var(--text-muted)]">·</span>
-          <span className="text-[var(--text-muted)]">
-            <span className="hidden sm:inline">VAL</span>
-            <span className="sm:hidden">L</span>
-          </span>{' '}
+          <span className="text-[var(--text-muted)]">VAL</span>{' '}
           {formatPrice(indicators.volumeProfile.val)}
         </div>
       )}
 
-      {/* Live Crosshair Info Card (Price, RSI, Delta) */}
+      {/* Desktop Live Crosshair Info Card (Price, RSI, Delta) */}
       {crosshairInfo && (
         <div
-          className="pointer-events-none absolute z-30 left-2 top-[58px] md:top-[48px] max-w-[calc(100%-76px)] px-2.5 py-1.5 rounded-md border border-[var(--border-strong)] bg-[var(--panel-bg)]/92 backdrop-blur-sm shadow-md font-mono-tabular text-[11px] flex flex-wrap items-center gap-x-2.5 gap-y-0.5"
+          className="hidden md:flex pointer-events-none absolute z-30 left-2 top-[48px] max-w-[calc(100%-76px)] px-2.5 py-1.5 rounded-xl border border-[var(--border-strong)] bg-[var(--panel-bg)]/92 backdrop-blur-sm shadow-md font-mono-tabular text-[11px] flex-wrap items-center gap-x-2.5 gap-y-0.5"
           role="status"
           aria-live="off"
         >
@@ -1142,8 +1211,11 @@ export const LiveChart = forwardRef<LiveChartHandle, LiveChartProps>(function Li
                     type="button"
                     role="switch"
                     aria-checked={enabled}
-                    onClick={() => onToggleOverlay(btn.key)}
-                    className={`w-full min-h-[52px] px-3 py-2 rounded-lg border flex items-center justify-between gap-3 text-left cursor-pointer touch-manipulation transition-colors ${
+                    onClick={() => {
+                      triggerHaptic(6);
+                      onToggleOverlay(btn.key);
+                    }}
+                    className={`w-full min-h-[52px] px-3 py-2 rounded-xl border flex items-center justify-between gap-3 text-left cursor-pointer touch-manipulation transition-colors ${
                       enabled
                         ? 'border-[var(--primary)] bg-[var(--primary-soft)]/60'
                         : 'border-[var(--border)] bg-[var(--input-bg)]'

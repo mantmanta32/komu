@@ -888,8 +888,11 @@ export const OrderBookHeatmap = forwardRef<OrderBookHeatmapHandle, OrderBookHeat
           <div className="flex items-center gap-1 shrink-0">
             <button
               type="button"
-              onClick={() => setMode('hybrid')}
-              className={`px-2 sm:px-2.5 py-0.5 sm:py-1 min-h-[28px] text-[10px] rounded border cursor-pointer transition-colors whitespace-nowrap touch-manipulation ${
+              onClick={() => {
+                triggerHaptic(6);
+                setMode('hybrid');
+              }}
+              className={`px-2.5 py-1 min-h-[30px] max-md:min-h-[44px] text-[10px] font-semibold rounded-lg border cursor-pointer transition-colors whitespace-nowrap touch-manipulation ${
                 mode === 'hybrid'
                   ? 'border-[var(--primary)] bg-[var(--primary-soft)] text-[var(--primary)]'
                   : 'border-[var(--border)] text-[var(--text-secondary)] hover:text-[var(--text-main)]'
@@ -900,8 +903,11 @@ export const OrderBookHeatmap = forwardRef<OrderBookHeatmapHandle, OrderBookHeat
             </button>
             <button
               type="button"
-              onClick={() => setMode('depth')}
-              className={`px-2 sm:px-2.5 py-0.5 sm:py-1 min-h-[28px] text-[10px] rounded border cursor-pointer transition-colors whitespace-nowrap touch-manipulation ${
+              onClick={() => {
+                triggerHaptic(6);
+                setMode('depth');
+              }}
+              className={`px-2.5 py-1 min-h-[30px] max-md:min-h-[44px] text-[10px] font-semibold rounded-lg border cursor-pointer transition-colors whitespace-nowrap touch-manipulation ${
                 mode === 'depth'
                   ? 'border-[var(--primary)] bg-[var(--primary-soft)] text-[var(--primary)]'
                   : 'border-[var(--border)] text-[var(--text-secondary)] hover:text-[var(--text-main)]'
@@ -1095,140 +1101,78 @@ export const OrderBookHeatmap = forwardRef<OrderBookHeatmapHandle, OrderBookHeat
               </div>
             );
           })()}
-        </div>
-
-        {/* Order Book Level Detail Bottom Sheet */}
-        {selectedLevel && (
-          <div
-            className="fixed inset-0 z-[2350] flex items-end md:items-center md:justify-center"
-            role="dialog"
-            aria-modal="true"
-            aria-label="Emir defteri seviye detayı"
-          >
+          {/* Floating Level Inspector Pill (non-blocking, stays over heatmap edge) */}
+          {selectedLevel && (
             <div
-              className="absolute inset-0 bg-black/50 backdrop-blur-[1px]"
-              onClick={() => setSelectedLevel(null)}
-            />
-            <div
-              className="relative w-full md:max-w-sm rounded-t-2xl md:rounded-xl border border-[var(--border-strong)] bg-[var(--panel-bg)] shadow-2xl overflow-hidden"
-              style={{ paddingBottom: 'max(0.75rem, env(safe-area-inset-bottom))' }}
+              role="status"
+              aria-label="Emir defteri kademe detayı"
+              className="absolute top-2 left-2 right-2 md:left-auto md:right-2 md:w-[340px] z-30 rounded-xl border border-[var(--border-strong)] bg-[var(--panel-bg)]/92 backdrop-blur-xl surface-bevel shadow-xl overflow-hidden anim-toast-in"
             >
-              <div className="flex flex-col items-center pt-2 pb-2 px-4 border-b border-[var(--border)]">
-                <span className="md:hidden w-10 h-1 rounded-full bg-[var(--border-strong)] mb-2" aria-hidden="true" />
-                <div className="w-full flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span
-                      className="px-2 py-0.5 rounded text-[10px] font-mono-tabular font-bold border"
-                      style={{
-                        color: selectedLevel.side === 'bid' ? 'var(--positive)' : 'var(--negative)',
-                        borderColor: selectedLevel.side === 'bid' ? 'var(--positive)' : 'var(--negative)',
-                        backgroundColor:
-                          selectedLevel.side === 'bid' ? 'var(--positive-soft)' : 'var(--negative-soft)',
-                      }}
-                    >
-                      {selectedLevel.side === 'bid' ? 'ALIŞ' : 'SATIŞ'}
-                    </span>
-                    {selectedLevel.isWall && (
-                      <span className="px-2 py-0.5 rounded text-[10px] font-mono-tabular font-bold border border-[var(--neutral)] bg-[var(--neutral-soft)] text-[var(--neutral)]">
-                        ★ DUVAR
+              <div className="flex items-stretch">
+                {/* Side direction color bar */}
+                <span
+                  className="w-[3px] shrink-0"
+                  style={{
+                    backgroundColor:
+                      selectedLevel.side === 'bid' ? 'var(--positive)' : 'var(--negative)',
+                  }}
+                  aria-hidden="true"
+                />
+                <div className="flex-1 min-w-0 px-2.5 py-2 font-mono-tabular">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
+                      <span
+                        className="text-[11px] font-bold"
+                        style={{
+                          color:
+                            selectedLevel.side === 'bid' ? 'var(--positive)' : 'var(--negative)',
+                        }}
+                      >
+                        {formatPrice(selectedLevel.price)}
                       </span>
-                    )}
-                    <span className="font-display text-[15px] font-bold tracking-wide text-[var(--text-main)] truncate">
-                      KADEME DETAYI
+                      <span className="text-[10px] font-semibold text-[var(--text-main)]">
+                        {selectedLevel.side === 'bid' ? 'ALIŞ' : 'SATIŞ'}
+                      </span>
+                      {selectedLevel.isWall && (
+                        <span className="px-1.5 py-0.5 rounded-md bg-[var(--neutral-soft)] text-[var(--neutral)] text-[9px] font-bold whitespace-nowrap">
+                          BALİNA DUVARI ★
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 mt-1 text-[10px] text-[var(--text-secondary)]">
+                    <span>
+                      Miktar <strong className="text-[var(--text-main)]">{formatOrderQty(selectedLevel.qty)}</strong>
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span>
+                      Notional <strong className="text-[var(--text-main)]">${formatCompactNumber(selectedLevel.notionalUsd)}</strong>
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span>
+                      Mid{' '}
+                      <strong className="text-[var(--text-main)]">
+                        {selectedLevel.distancePct >= 0 ? '+' : ''}
+                        {selectedLevel.distancePct.toFixed(2)}%
+                      </strong>
                     </span>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setSelectedLevel(null)}
-                    className="p-2 min-w-[44px] min-h-[44px] flex items-center justify-center rounded text-[var(--text-secondary)] hover:text-[var(--text-main)] cursor-pointer touch-manipulation"
-                    aria-label="Kademe detayını kapat"
-                  >
-                    <X size={18} />
-                  </button>
                 </div>
-              </div>
-
-              <div className="p-3 space-y-3 font-mono-tabular">
-                <div className="grid grid-cols-2 gap-2">
-                  <div className="px-2.5 py-2 rounded border border-[var(--border)] bg-[var(--input-bg)]">
-                    <div className="text-[9px] text-[var(--text-muted)] uppercase">Fiyat</div>
-                    <div
-                      className="text-[14px] font-bold mt-0.5"
-                      style={{
-                        color: selectedLevel.side === 'bid' ? 'var(--positive)' : 'var(--negative)',
-                      }}
-                    >
-                      {formatPrice(selectedLevel.price)}
-                    </div>
-                  </div>
-                  <div className="px-2.5 py-2 rounded border border-[var(--border)] bg-[var(--input-bg)]">
-                    <div className="text-[9px] text-[var(--text-muted)] uppercase">Miktar (Qty)</div>
-                    <div className="text-[14px] font-bold text-[var(--text-main)] mt-0.5">
-                      {formatOrderQty(selectedLevel.qty)}
-                    </div>
-                  </div>
-                  <div className="px-2.5 py-2 rounded border border-[var(--border)] bg-[var(--input-bg)]">
-                    <div className="text-[9px] text-[var(--text-muted)] uppercase">Kümülatif</div>
-                    <div className="text-[13px] font-bold text-[var(--text-main)] mt-0.5">
-                      {formatOrderQty(selectedLevel.cumulative)}
-                    </div>
-                  </div>
-                  <div className="px-2.5 py-2 rounded border border-[var(--border)] bg-[var(--input-bg)]">
-                    <div className="text-[9px] text-[var(--text-muted)] uppercase">Tutar (USD)</div>
-                    <div className="text-[13px] font-bold text-[var(--text-main)] mt-0.5">
-                      ${formatCompactNumber(selectedLevel.notionalUsd)}
-                    </div>
-                  </div>
-                  <div className="px-2.5 py-2 rounded border border-[var(--border)] bg-[var(--input-bg)]">
-                    <div className="text-[9px] text-[var(--text-muted)] uppercase">Uzaklık (Mid)</div>
-                    <div className="text-[12px] font-bold text-[var(--text-secondary)] mt-0.5">
-                      {selectedLevel.distancePct >= 0 ? '+' : ''}
-                      {selectedLevel.distancePct.toFixed(3)}%
-                    </div>
-                  </div>
-                  <div className="px-2.5 py-2 rounded border border-[var(--border)] bg-[var(--input-bg)]">
-                    <div className="text-[9px] text-[var(--text-muted)] uppercase">Duvar mı?</div>
-                    <div
-                      className={`text-[12px] font-bold mt-0.5 ${
-                        selectedLevel.isWall ? 'text-[var(--neutral)]' : 'text-[var(--text-secondary)]'
-                      }`}
-                    >
-                      {selectedLevel.isWall ? 'Evet · Kurumsal' : 'Hayır'}
-                    </div>
-                  </div>
-                </div>
-
-                {microstructure && (
-                  <div className="pt-2 border-t border-[var(--border)] grid grid-cols-3 gap-2 text-[10px]">
-                    <div>
-                      <span className="text-[var(--text-muted)] block">Spread</span>
-                      <strong className="text-[var(--text-main)]">
-                        {microstructure.spreadBps.toFixed(2)} bps
-                      </strong>
-                    </div>
-                    <div>
-                      <span className="text-[var(--text-muted)] block">Imb / OFI</span>
-                      <strong style={{ color: imbPct >= 0 ? 'var(--positive)' : 'var(--negative)' }}>
-                        {imbPct >= 0 ? '+' : ''}
-                        {imbPct.toFixed(1)}% / {microstructure.ofiNormalized.toFixed(2)}
-                      </strong>
-                    </div>
-                    <div>
-                      <span className="text-[var(--text-muted)] block">Toplam Duvar</span>
-                      <strong className="text-[var(--neutral)]">
-                        {microstructure.walls.length} (
-                        ${formatCompactNumber(
-                          microstructure.walls.reduce((s, w) => s + w.notionalUsd, 0)
-                        )}
-                        )
-                      </strong>
-                    </div>
-                  </div>
-                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic(6);
+                    setSelectedLevel(null);
+                  }}
+                  className="min-w-[44px] min-h-[44px] flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-main)] cursor-pointer touch-manipulation shrink-0 border-l border-[var(--border)]/60"
+                  aria-label="Kademe detayını kapat"
+                >
+                  <X size={16} />
+                </button>
               </div>
             </div>
-          </div>
-        )}
+          )}
+        </div>
       </div>
     );
   }

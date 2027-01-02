@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { X, CheckCircle2, XCircle, Square, Clock, StickyNote } from 'lucide-react';
 import {
   SIGNAL_PRESET_TAGS,
@@ -9,6 +9,7 @@ import {
   type TradingSignal,
 } from '../types/trading';
 import { formatPercent, formatPrice, formatTime } from '../lib/formatters';
+import { triggerHaptic } from '../lib/audioEngine';
 
 interface SignalsDrawerProps {
   open: boolean;
@@ -48,8 +49,34 @@ export function SignalsDrawer({
   const [draftNote, setDraftNote] = useState('');
   const [draftTags, setDraftTags] = useState<string[]>([]);
   const [customTag, setCustomTag] = useState('');
+  const [dragOffsetY, setDragOffsetY] = useState(0);
+  const dragStartYRef = useRef<number | null>(null);
 
   if (!open) return null;
+
+  const handleSheetPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!window.matchMedia('(max-width: 767px)').matches) return;
+    if ((e.target as HTMLElement).closest('button')) return;
+    dragStartYRef.current = e.clientY;
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+
+  const handleSheetPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (dragStartYRef.current === null) return;
+    const dy = Math.max(0, e.clientY - dragStartYRef.current);
+    setDragOffsetY(dy);
+  };
+
+  const handleSheetPointerUp = () => {
+    if (dragStartYRef.current === null) return;
+    const dy = dragOffsetY;
+    dragStartYRef.current = null;
+    setDragOffsetY(0);
+    if (dy > 90) {
+      triggerHaptic(6);
+      onClose();
+    }
+  };
 
   const startEdit = (sig: TradingSignal) => {
     if (editingId === sig.id) {
@@ -92,10 +119,27 @@ export function SignalsDrawer({
   const filtered = signals.filter((s) => (filter === 'all' ? true : s.status === filter));
 
   return (
-    <div className="fixed inset-0 z-[2200] flex justify-end" onClick={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="absolute inset-0 bg-black/45" onClick={onClose} />
-      <aside className="relative flex flex-col w-full max-w-[390px] h-full border-l border-[var(--border-strong)] bg-[var(--panel-bg)] shadow-2xl pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pr-[env(safe-area-inset-right)]">
-        <div className="flex items-center justify-between px-4 py-3 border-b border-[var(--border)] shrink-0">
+    <div
+      className="fixed inset-0 z-[2200] flex items-end md:items-stretch md:justify-end"
+      onClick={(e) => e.target === e.currentTarget && onClose()}
+    >
+      <div className="absolute inset-0 bg-black/50 backdrop-blur-[1px]" onClick={onClose} />
+      <aside
+        className="relative flex flex-col w-full md:max-w-[390px] h-[85dvh] md:h-full rounded-t-2xl md:rounded-none border-t border-x md:border-y-0 md:border-r-0 md:border-l border-[var(--border-strong)] bg-[var(--panel-bg)] surface-bevel shadow-2xl md:pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] md:pr-[env(safe-area-inset-right)] transition-transform duration-150 overflow-hidden"
+        style={dragOffsetY > 0 ? { transform: `translateY(${dragOffsetY}px)` } : undefined}
+      >
+        <div
+          onPointerDown={handleSheetPointerDown}
+          onPointerMove={handleSheetPointerMove}
+          onPointerUp={handleSheetPointerUp}
+          onPointerCancel={handleSheetPointerUp}
+          className="flex flex-col px-4 pt-2 md:pt-3 pb-3 border-b border-[var(--border)] shrink-0 max-md:touch-none max-md:select-none"
+        >
+          <span
+            className="md:hidden w-10 h-1 rounded-full bg-[var(--border-strong)] mx-auto mb-2"
+            aria-hidden="true"
+          />
+          <div className="flex items-center justify-between gap-2">
           <div>
             <h2 className="font-display text-[16px] font-bold tracking-wide text-[var(--primary)]">
               SİNYALLER & PERFORMANS
@@ -121,11 +165,12 @@ export function SignalsDrawer({
           <button
             type="button"
             onClick={onClose}
-            className="p-2 min-w-[40px] min-h-[40px] max-md:min-w-[44px] max-md:min-h-[44px] flex items-center justify-center rounded text-[var(--text-secondary)] hover:text-[var(--text-main)] cursor-pointer touch-manipulation"
+            className="p-2 min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg text-[var(--text-secondary)] hover:text-[var(--text-main)] cursor-pointer touch-manipulation"
             aria-label="Paneli kapat"
           >
             <X size={18} />
           </button>
+          </div>
         </div>
 
         {/* Filter Tabs */}
@@ -183,12 +228,15 @@ export function SignalsDrawer({
                 {onCancelPendingSignal && (
                   <button
                     type="button"
-                    onClick={() => onCancelPendingSignal(p.id)}
-                    className="p-0.5 text-[var(--text-muted)] hover:text-[var(--negative)] cursor-pointer shrink-0"
+                    onClick={() => {
+                      triggerHaptic(6);
+                      onCancelPendingSignal(p.id);
+                    }}
+                    className="min-w-[44px] min-h-[44px] -my-1.5 -mr-2 flex items-center justify-center rounded-lg text-[var(--text-muted)] hover:text-[var(--negative)] cursor-pointer shrink-0 touch-manipulation"
                     title="Bekleyen sinyali iptal et"
                     aria-label="Bekleyen sinyali iptal et"
                   >
-                    <X size={12} />
+                    <X size={15} />
                   </button>
                 )}
               </div>
@@ -228,17 +276,34 @@ export function SignalsDrawer({
                   : null;
 
               const isFocused = focusedSignalId === s.id;
+              const statusStripColor =
+                s.status === 'tp'
+                  ? 'var(--positive)'
+                  : s.status === 'sl'
+                    ? 'var(--negative)'
+                    : s.direction === 'buy'
+                      ? 'var(--positive)'
+                      : 'var(--negative)';
               return (
                 <div
                   key={s.id}
                   onClick={() => onFocusSignal(s.id)}
                   title="Grafikte TP/SL çizgilerini göster"
-                  className={`rounded border p-2.5 space-y-2 cursor-pointer transition-colors ${
+                  className={`relative rounded-xl border overflow-hidden cursor-pointer transition-colors ${
                     isFocused
                       ? 'border-[var(--primary)] bg-[var(--primary-soft)]'
                       : 'border-[var(--border)] bg-[var(--panel-elevated)] hover:border-[var(--border-strong)]'
                   }`}
                 >
+                  <span
+                    className="absolute left-0 top-0 bottom-0 w-[3px]"
+                    style={{
+                      backgroundColor: statusStripColor,
+                      opacity: s.status === 'sl' ? 0.65 : 1,
+                    }}
+                    aria-hidden="true"
+                  />
+                  <div className="pl-3.5 pr-2.5 py-2.5 space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2 min-w-0">
                       <span
@@ -300,24 +365,39 @@ export function SignalsDrawer({
 
                   {isLiveSame && progressPct !== null && (
                     <div className="space-y-1">
-                      <div className="flex justify-between text-[10px] font-mono-tabular">
-                        <span className="text-[var(--text-muted)]">SL → TP Canlı</span>
-                        <span
-                          style={{
-                            color: (liveMovePct ?? 0) >= 0 ? 'var(--positive)' : 'var(--negative)',
-                          }}
-                          className="font-bold"
-                        >
-                          {formatPercent(liveMovePct)} ({liveR !== null ? `${liveR >= 0 ? '+' : ''}${liveR.toFixed(2)}R` : '-'})
+                      <div className="flex items-center justify-between text-[10px] font-mono-tabular gap-2">
+                        <span className="text-[var(--text-muted)]">SL → Giriş → TP</span>
+                        <span className="flex items-center gap-1.5">
+                          <span
+                            style={{
+                              color: (liveMovePct ?? 0) >= 0 ? 'var(--positive)' : 'var(--negative)',
+                            }}
+                            className="font-bold"
+                          >
+                            {formatPercent(liveMovePct)}
+                          </span>
+                          {liveR !== null && (
+                            <span
+                              className="px-1.5 py-0.5 rounded-md text-[9.5px] font-bold leading-none"
+                              style={{
+                                color: liveR >= 0 ? 'var(--positive)' : 'var(--negative)',
+                                backgroundColor:
+                                  liveR >= 0 ? 'var(--positive-soft)' : 'var(--negative-soft)',
+                              }}
+                            >
+                              {liveR >= 0 ? '+' : ''}
+                              {liveR.toFixed(2)}R
+                            </span>
+                          )}
                         </span>
                       </div>
-                      <div className="h-1.5 w-full rounded bg-[var(--border)] overflow-hidden">
+                      <div className="relative h-1.5 w-full rounded-full bg-[var(--border)] overflow-hidden">
                         <div
-                          className="h-full origin-left transition-transform duration-150"
+                          className="h-full origin-left transition-transform duration-150 rounded-full"
                           style={{
-                            transform: `scaleX(${progressPct / 100})`,
-                            backgroundColor:
-                              (liveMovePct ?? 0) >= 0 ? 'var(--positive)' : 'var(--negative)',
+                            transform: `scaleX(${Math.max(0.03, progressPct / 100)})`,
+                            background:
+                              'linear-gradient(90deg, var(--negative) 0%, var(--neutral) 40%, var(--positive) 100%)',
                           }}
                         />
                       </div>
@@ -513,6 +593,7 @@ export function SignalsDrawer({
                         {s.status} {formatPercent(s.realizedPct)} ({(s.realizedR ?? 0).toFixed(2)}R)
                       </span>
                     )}
+                  </div>
                   </div>
                 </div>
               );

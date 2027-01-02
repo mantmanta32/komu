@@ -20,6 +20,7 @@ import {
   type Timeframe,
 } from '../types/trading';
 import { formatCompactNumber, formatPercent, formatPrice } from '../lib/formatters';
+import { triggerHaptic } from '../lib/audioEngine';
 
 export type CommandSheetTab = 'symbol' | 'time' | 'market' | 'risk';
 
@@ -335,8 +336,11 @@ export function CommandBottomSheet({
                   type="button"
                   role="tab"
                   aria-selected={active}
-                  onClick={() => setActiveTab(key)}
-                  className={`flex flex-col items-start justify-center gap-0.5 min-h-[52px] px-3 py-2 rounded-lg border text-left transition-colors cursor-pointer touch-manipulation ${
+                  onClick={() => {
+                    triggerHaptic(6);
+                    setActiveTab(key);
+                  }}
+                  className={`flex flex-col items-start justify-center gap-0.5 min-h-[52px] px-3 py-2 rounded-xl border text-left transition-colors cursor-pointer touch-manipulation ${
                     active
                       ? 'border-[var(--primary)] bg-[var(--primary-soft)] text-[var(--primary)]'
                       : 'border-[var(--border)] bg-[var(--input-bg)] text-[var(--text-secondary)] hover:text-[var(--text-main)]'
@@ -358,8 +362,11 @@ export function CommandBottomSheet({
                 type="button"
                 role="tab"
                 aria-selected={active}
-                onClick={() => setActiveTab(key)}
-                className={`inline-flex items-center justify-center gap-1 min-h-[44px] px-1.5 rounded text-[11px] font-semibold border transition-colors cursor-pointer touch-manipulation ${
+                onClick={() => {
+                  triggerHaptic(6);
+                  setActiveTab(key);
+                }}
+                className={`inline-flex items-center justify-center gap-1 min-h-[44px] px-1.5 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer touch-manipulation ${
                   active
                     ? 'border-[var(--primary)] bg-[var(--primary-soft)] text-[var(--primary)]'
                     : 'border-transparent text-[var(--text-secondary)] hover:text-[var(--text-main)]'
@@ -406,75 +413,63 @@ export function CommandBottomSheet({
                   </button>
                 </form>
 
-                {/* Quick tap coins: balanced 3x3 grid */}
+                {/* Quick tap coins: balanced 3x3 grid with live cached prices */}
                 <div className="grid grid-cols-3 gap-1.5 pt-1">
                   {symbolList.slice(0, 9).map((s) => {
                     const selected = s === snapshot.currentSymbol;
+                    const cachedPrice =
+                      selected && marketData.price > 0
+                        ? marketData.price
+                        : (snapshot.symbolPrices?.[s] ?? 0);
                     return (
                       <button
                         key={s}
                         type="button"
-                        onClick={() => onChangeSymbol(s)}
-                        className={`w-full px-2 min-h-[44px] text-[11px] font-mono-tabular font-semibold rounded border cursor-pointer touch-manipulation transition-colors ${
+                        onClick={() => {
+                          triggerHaptic(6);
+                          onChangeSymbol(s);
+                        }}
+                        className={`w-full px-2 py-1 min-h-[46px] flex flex-col items-center justify-center gap-0.5 font-mono-tabular rounded-xl border cursor-pointer touch-manipulation transition-colors ${
                           selected
                             ? 'border-[var(--primary)] bg-[var(--primary-soft)] text-[var(--primary)]'
-                            : 'border-[var(--border)] bg-[var(--input-bg)] text-[var(--text-secondary)]'
+                            : 'border-[var(--border)] bg-[var(--input-bg)] text-[var(--text-main)]'
                         }`}
                       >
-                        {s.replace('USDT', '')}
+                        <span className="text-[11px] font-bold leading-none">
+                          {s.replace('USDT', '')}
+                        </span>
+                        <span className="text-[9px] text-[var(--text-muted)] leading-none truncate max-w-full">
+                          {cachedPrice > 0 ? formatPrice(cachedPrice) : '—'}
+                        </span>
                       </button>
                     );
                   })}
                 </div>
               </div>
 
-              {/* System controls */}
+              {/* Secondary utilities (Start/Stop/Sound are pinned across all tabs below) */}
               <div className="grid grid-cols-2 gap-2 pt-2 border-t border-[var(--border)]">
                 <button
                   type="button"
-                  disabled={snapshot.isRunning}
-                  onClick={onStart}
-                  className="term-btn term-btn-lg term-btn-success w-full min-h-[44px] text-[11px]"
-                >
-                  <Play size={13} />
-                  SİSTEMİ BAŞLAT
-                </button>
-                <button
-                  type="button"
-                  disabled={!snapshot.isRunning}
-                  onClick={onStop}
-                  className="term-btn term-btn-lg term-btn-danger w-full min-h-[44px] text-[11px]"
-                >
-                  <Square size={12} />
-                  DURDUR
-                </button>
-              </div>
-
-              <div className="grid grid-cols-3 gap-2">
-                <button
-                  type="button"
-                  onClick={onToggleTheme}
+                  onClick={() => {
+                    triggerHaptic(6);
+                    onToggleTheme();
+                  }}
                   className="term-btn w-full min-h-[44px] text-[10px]"
                 >
                   {effectiveTheme === 'dark' ? <Sun size={13} /> : <Moon size={13} />}
-                  {effectiveTheme === 'war' ? 'Çık' : effectiveTheme === 'dark' ? 'Açık' : 'Koyu'}
+                  {effectiveTheme === 'war' ? 'Savaştan Çık' : effectiveTheme === 'dark' ? 'Açık Tema' : 'Koyu Tema'}
                 </button>
                 <button
                   type="button"
-                  onClick={onToggleSound}
-                  className="term-btn w-full min-h-[44px] text-[10px]"
-                  aria-label={snapshot.settings.soundEnabled ? 'Sesi kapat' : 'Sesi aç'}
-                >
-                  {snapshot.settings.soundEnabled ? <Volume2 size={13} /> : <VolumeX size={13} />}
-                  {snapshot.settings.soundEnabled ? 'Ses Açık' : 'Sessiz'}
-                </button>
-                <button
-                  type="button"
-                  onClick={onClearChartMarkers}
+                  onClick={() => {
+                    triggerHaptic(6);
+                    onClearChartMarkers();
+                  }}
                   className="term-btn w-full min-h-[44px] text-[10px]"
                 >
                   <Trash2 size={13} />
-                  Sil
+                  İşaretçileri Sil
                 </button>
               </div>
             </>
@@ -493,8 +488,11 @@ export function CommandBottomSheet({
                       <button
                         key={tf}
                         type="button"
-                        onClick={() => onChangeTimeframe(tf)}
-                        className={`min-h-[48px] rounded border font-mono-tabular text-[13px] font-bold cursor-pointer touch-manipulation transition-colors ${
+                        onClick={() => {
+                          triggerHaptic(6);
+                          onChangeTimeframe(tf);
+                        }}
+                        className={`min-h-[48px] rounded-xl border font-mono-tabular text-[13px] font-bold cursor-pointer touch-manipulation transition-colors ${
                           active
                             ? 'border-[var(--primary)] bg-[var(--primary-soft)] text-[var(--primary)]'
                             : 'border-[var(--border)] bg-[var(--input-bg)] text-[var(--text-main)]'
@@ -678,11 +676,27 @@ export function CommandBottomSheet({
                             : 'Hazır'}
                     </span>
                   </div>
-                  <div className="h-2 rounded bg-[var(--border)] overflow-hidden">
-                    <div
-                      className="h-full origin-left transition-transform duration-150 bg-[var(--positive)]"
-                      style={{ transform: `scaleX(${buyChargeRatio})` }}
-                    />
+                  <div
+                    className="grid grid-cols-10 gap-1"
+                    role="progressbar"
+                    aria-valuemin={0}
+                    aria-valuemax={confluence.buyThreshold}
+                    aria-valuenow={confluence.buyScore}
+                  >
+                    {Array.from({ length: 10 }).map((_, idx) => {
+                      const filled = idx < Math.round(buyChargeRatio * 10);
+                      const hot = buyChargeRatio >= 1;
+                      return (
+                        <span
+                          key={idx}
+                          className="h-2 rounded-[3px] transition-all duration-150"
+                          style={{
+                            backgroundColor: filled ? 'var(--positive)' : 'var(--border)',
+                            boxShadow: filled && hot ? '0 0 8px var(--positive)' : undefined,
+                          }}
+                        />
+                      );
+                    })}
                   </div>
                 </div>
 
@@ -705,11 +719,27 @@ export function CommandBottomSheet({
                             : 'Hazır'}
                     </span>
                   </div>
-                  <div className="h-2 rounded bg-[var(--border)] overflow-hidden">
-                    <div
-                      className="h-full origin-left transition-transform duration-150 bg-[var(--negative)]"
-                      style={{ transform: `scaleX(${sellChargeRatio})` }}
-                    />
+                  <div
+                    className="grid grid-cols-10 gap-1"
+                    role="progressbar"
+                    aria-valuemin={0}
+                    aria-valuemax={confluence.sellThreshold}
+                    aria-valuenow={confluence.sellScore}
+                  >
+                    {Array.from({ length: 10 }).map((_, idx) => {
+                      const filled = idx < Math.round(sellChargeRatio * 10);
+                      const hot = sellChargeRatio >= 1;
+                      return (
+                        <span
+                          key={idx}
+                          className="h-2 rounded-[3px] transition-all duration-150"
+                          style={{
+                            backgroundColor: filled ? 'var(--negative)' : 'var(--border)',
+                            boxShadow: filled && hot ? '0 0 8px var(--negative)' : undefined,
+                          }}
+                        />
+                      );
+                    })}
                   </div>
                 </div>
               </div>
@@ -907,6 +937,48 @@ export function CommandBottomSheet({
               </div>
             </div>
           )}
+        </div>
+
+        {/* Persistent Action Bar: accessible from every tab */}
+        <div className="shrink-0 flex items-center gap-2 px-3 py-2 border-t border-[var(--border-strong)] bg-[var(--panel-elevated)]/92 backdrop-blur-xl surface-bevel">
+          <button
+            type="button"
+            disabled={snapshot.isRunning}
+            onClick={() => {
+              triggerHaptic(10);
+              onStart();
+            }}
+            className="term-btn term-btn-success flex-1 min-h-[44px] text-[11px]"
+          >
+            <Play size={13} />
+            BAŞLAT
+          </button>
+          <button
+            type="button"
+            disabled={!snapshot.isRunning}
+            onClick={() => {
+              triggerHaptic(8);
+              onStop();
+            }}
+            className="term-btn term-btn-danger flex-1 min-h-[44px] text-[11px]"
+          >
+            <Square size={12} />
+            DURDUR
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic(6);
+              onToggleSound();
+            }}
+            className={`term-btn min-w-[44px] min-h-[44px] px-2.5 ${
+              snapshot.settings.soundEnabled ? 'term-btn-active' : ''
+            }`}
+            aria-label={snapshot.settings.soundEnabled ? 'Sesi kapat' : 'Sesi aç'}
+            title={snapshot.settings.soundEnabled ? 'Sesi kapat' : 'Sesi aç'}
+          >
+            {snapshot.settings.soundEnabled ? <Volume2 size={15} /> : <VolumeX size={15} />}
+          </button>
         </div>
       </section>
     </div>
