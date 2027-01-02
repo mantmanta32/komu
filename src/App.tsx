@@ -10,6 +10,8 @@ import {
   Flame,
   Trash2,
   Terminal,
+  ChevronUp,
+  ChevronDown,
 } from 'lucide-react';
 import {
   COMMON_SYMBOLS,
@@ -32,7 +34,7 @@ import { NotificationStack } from './components/NotificationStack';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { CommandBottomSheet } from './components/CommandBottomSheet';
-import { MobileBottomNav } from './components/MobileBottomNav';
+import { MobileBottomNav, type MobilePanel } from './components/MobileBottomNav';
 
 const THEME_STORAGE_KEY = 'utc_theme';
 const THEME_META_COLORS: Record<ThemeMode, string> = {
@@ -48,6 +50,8 @@ export default function App() {
   const tickerPriceRef = useRef<HTMLSpanElement | null>(null);
   const headerPriceRef = useRef<HTMLSpanElement | null>(null);
   const commandPriceRef = useRef<HTMLDivElement | null>(null);
+  const heatmapAnchorRef = useRef<HTMLDivElement | null>(null);
+  const toastTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
 
   const [snapshot, setSnapshot] = useState<EngineSnapshot | null>(null);
   const [toasts, setToasts] = useState<ToastNotification[]>([]);
@@ -61,8 +65,10 @@ export default function App() {
 
   const [headerExpanded, setHeaderExpanded] = useState(false);
   const [mobileCommandOpen, setMobileCommandOpen] = useState(false);
+  const [mobileActivePanel, setMobileActivePanel] = useState<MobilePanel>('chart');
   const [showChart, setShowChart] = useState(true);
   const [showHeatmap, setShowHeatmap] = useState(true);
+  const showHeatmapRef = useRef(showHeatmap);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [signalsOpen, setSignalsOpen] = useState(false);
   const [storageStats, setStorageStats] = useState<StorageStats | null>(null);
@@ -79,11 +85,47 @@ export default function App() {
     activeLevels: true,
   });
 
+  useEffect(() => {
+    showHeatmapRef.current = showHeatmap;
+  }, [showHeatmap]);
+
+  const dismissToast = (id: string) => {
+    setToasts((prev) => {
+      const target = prev.find((item) => item.id === id);
+      if (target) {
+        const key = `${target.type}|${target.message}|${target.detail ?? ''}`;
+        const existingTimer = toastTimersRef.current.get(key);
+        if (existingTimer) {
+          clearTimeout(existingTimer);
+          toastTimersRef.current.delete(key);
+        }
+      }
+      return prev.filter((item) => item.id !== id);
+    });
+  };
+
   const pushToast = (toast: ToastNotification) => {
-    setToasts((prev) => [toast, ...prev].slice(0, 6));
-    setTimeout(() => {
+    const key = `${toast.type}|${toast.message}|${toast.detail ?? ''}`;
+    const existingTimer = toastTimersRef.current.get(key);
+    if (existingTimer) {
+      clearTimeout(existingTimer);
+    }
+
+    setToasts((prev) => {
+      const filtered = prev.filter(
+        (item) => `${item.type}|${item.message}|${item.detail ?? ''}` !== key
+      );
+      return [toast, ...filtered].slice(0, 6);
+    });
+
+    const isCritical = toast.type === 'warning' || toast.type === 'danger';
+    const ttlMs = isCritical && showHeatmapRef.current ? 2600 : 4800;
+
+    const timer = setTimeout(() => {
       setToasts((prev) => prev.filter((item) => item.id !== toast.id));
-    }, 5200);
+      toastTimersRef.current.delete(key);
+    }, ttlMs);
+    toastTimersRef.current.set(key, timer);
   };
 
   // Initialize TradingEngine once
@@ -96,10 +138,26 @@ export default function App() {
     setSnapshot(engine.getSnapshot());
 
     return () => {
+      toastTimersRef.current.forEach((timer) => clearTimeout(timer));
+      toastTimersRef.current.clear();
       engine.stop();
       engineRef.current = null;
     };
   }, []);
+
+  // Dismiss stale connection-error toasts once live stream recovers
+  useEffect(() => {
+    if (snapshot?.connectionStatus !== 'online') return;
+    setToasts((prev) =>
+      prev.filter((item) => item.message !== 'BAĞLANTI HATASI')
+    );
+    toastTimersRef.current.forEach((timer, key) => {
+      if (key.startsWith('danger|BAĞLANTI HATASI|')) {
+        clearTimeout(timer);
+        toastTimersRef.current.delete(key);
+      }
+    });
+  }, [snapshot?.connectionStatus]);
 
   // Bind imperative high-frequency chart & heatmap callbacks
   useEffect(() => {
@@ -297,7 +355,7 @@ export default function App() {
         </span>
         {marketData.fundingRate !== undefined && (
           <span
-            className="hidden md:inline text-[10px] text-[var(--text-secondary)]"
+            className="hidden sm:inline text-[10px] text-[var(--text-secondary)]"
             title={
               marketData.basisPct !== undefined
                 ? `Basis: ${marketData.basisPct >= 0 ? '+' : ''}${marketData.basisPct.toFixed(3)}%${
@@ -324,51 +382,68 @@ export default function App() {
       {/* Main Content Container below fixed ticker */}
       <div className="mobile-scroll-shell flex flex-col flex-1 min-h-0 mt-[calc(var(--ticker-height)+env(safe-area-inset-top))] pt-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))] max-md:pb-[calc(62px+env(safe-area-inset-bottom))] pl-[max(0.375rem,env(safe-area-inset-left))] pr-[max(0.375rem,env(safe-area-inset-right))] gap-1.5 max-md:overflow-y-auto max-md:overscroll-contain">
         {/* 2. HEADER & COLLAPSIBLE COMMAND BAR */}
-        <header className="shrink-0 rounded-md border border-[var(--border)] bg-[var(--panel-bg)] overflow-hidden">
+        <header className="sticky top-0 z-[1050] shrink-0 rounded-md border border-[var(--border)] bg-[var(--panel-bg)] overflow-hidden">
           <div
             onClick={(e) => {
               if ((e.target as HTMLElement).closest('.header-actions')) return;
-              if (window.matchMedia('(max-width: 767px)').matches) {
+              if (
+                window.matchMedia('(max-width: 767px), (orientation: landscape) and (max-height: 520px)').matches
+              ) {
                 setMobileCommandOpen(true);
               } else {
                 setHeaderExpanded((v) => !v);
               }
             }}
             title="KOMUTA panelini aç / kapat"
-            className="flex items-center justify-between gap-2 sm:gap-3 px-3 py-1 min-h-[var(--header-min-height)] cursor-pointer select-none"
+            className="landscape-header-row flex items-center justify-between gap-2 sm:gap-3 px-3 py-1 min-h-[var(--header-min-height)] cursor-pointer select-none"
           >
             {/* Left: Fixed live symbol price readout */}
-            <div className="flex items-baseline gap-2.5 min-w-0 overflow-hidden">
+            <div className="flex items-center gap-2.5 min-w-0 overflow-hidden">
               <span className="font-display text-[15px] font-bold tracking-wider text-[var(--primary)] whitespace-nowrap shrink-0">
                 {snapshot.currentSymbol}
               </span>
               <span
                 ref={headerPriceRef}
-                className="font-mono-tabular text-[17px] font-bold whitespace-nowrap"
+                className={`font-mono-tabular text-[17px] font-bold whitespace-nowrap ${
+                  marketData.price > 0 ? '' : 'hidden'
+                }`}
                 style={{ color: tickColor }}
               >
-                {marketData.price > 0 ? formatPrice(marketData.price) : '-'}
+                {marketData.price > 0 ? formatPrice(marketData.price) : ''}
               </span>
-              <span
-                className="font-mono-tabular text-[11px] font-bold whitespace-nowrap"
-                style={{
-                  color:
-                    marketData.change24h > 0
-                      ? 'var(--positive)'
-                      : marketData.change24h < 0
-                        ? 'var(--negative)'
-                        : 'var(--text-secondary)',
-                }}
-              >
-                {marketData.price > 0 ? formatPercent(marketData.change24h) : '-'}
-              </span>
+              {marketData.price <= 0 && (
+                <span
+                  className="skeleton-shimmer inline-block h-[16px] w-[78px] rounded-[3px] shrink-0"
+                  aria-hidden="true"
+                />
+              )}
+              {marketData.price > 0 ? (
+                <span
+                  className="font-mono-tabular text-[11px] font-bold whitespace-nowrap"
+                  style={{
+                    color:
+                      marketData.change24h > 0
+                        ? 'var(--positive)'
+                        : marketData.change24h < 0
+                          ? 'var(--negative)'
+                          : 'var(--text-secondary)',
+                  }}
+                >
+                  {formatPercent(marketData.change24h)}
+                </span>
+              ) : (
+                <span
+                  className="skeleton-shimmer inline-block h-[12px] w-[42px] rounded-[3px] shrink-0"
+                  aria-hidden="true"
+                />
+              )}
               <span className="hidden lg:inline text-[10px] font-mono-tabular text-[var(--text-muted)] whitespace-nowrap">
                 {snapshot.currentTimeframe} · {snapshot.candleCount} mum
               </span>
             </div>
 
             {/* Right: Desktop full controls */}
-            <div className="header-actions hidden md:flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
+            <div className="header-actions header-desktop-actions hidden md:flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
               <button
                 type="button"
                 onClick={() => setSettingsOpen(true)}
@@ -399,26 +474,32 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setShowChart((v) => !v)}
+                aria-pressed={showChart}
+                title="Grafik katmanını göster / gizle"
                 className={`term-btn term-btn-lg px-2.5 text-[10px] ${
                   showChart ? 'term-btn-active' : ''
                 }`}
               >
                 GRAFİK
+                {showChart ? <ChevronUp size={12} aria-hidden="true" /> : <ChevronDown size={12} aria-hidden="true" />}
               </button>
               <button
                 type="button"
                 onClick={() => setShowHeatmap((v) => !v)}
+                aria-pressed={showHeatmap}
+                title="Isı haritası katmanını göster / gizle"
                 className={`term-btn term-btn-lg px-2.5 text-[10px] ${
                   showHeatmap ? 'term-btn-active' : ''
                 }`}
               >
                 ISI HARİTASI
+                {showHeatmap ? <ChevronUp size={12} aria-hidden="true" /> : <ChevronDown size={12} aria-hidden="true" />}
               </button>
               <PWAInstallButton />
             </div>
 
             {/* Right: Mobile ultra-compact command controls */}
-            <div className="header-actions flex md:hidden items-center gap-1.5 shrink-0">
+            <div className="header-actions header-mobile-actions flex md:hidden items-center gap-1.5 shrink-0">
               <PWAInstallButton />
               <button
                 type="button"
@@ -465,9 +546,128 @@ export default function App() {
             </div>
           )}
 
-          {/* Collapsible Command Drawer (Desktop only; mobile uses CommandBottomSheet) */}
+          {/* Short-landscape pinned horizontal KPI strip (844x390 etc.) */}
+          <div className="landscape-kpi-bar hidden items-center gap-1.5 px-2.5 py-1 border-t border-[var(--border)] bg-[var(--input-bg)]/70 overflow-x-auto no-scrollbar font-mono-tabular text-[10px]">
+            <span className="shrink-0 inline-flex items-center gap-1 whitespace-nowrap text-[var(--text-muted)]">
+              Hacim:{' '}
+              {marketData.volume24h > 0 ? (
+                <strong className="text-[var(--text-main)]">
+                  ${formatCompactNumber(marketData.volume24h)}
+                </strong>
+              ) : (
+                <span className="skeleton-shimmer inline-block h-[10px] w-[38px] rounded-[2px]" aria-hidden="true" />
+              )}
+            </span>
+            <span className="text-[var(--border-strong)] shrink-0" aria-hidden="true">|</span>
+            <span className="shrink-0 inline-flex items-center gap-1 whitespace-nowrap text-[var(--text-muted)]">
+              ATR:{' '}
+              {indicators.atrLast !== null ? (
+                <strong className="text-[var(--text-main)]">
+                  {formatPrice(indicators.atrLast)}
+                </strong>
+              ) : (
+                <span className="skeleton-shimmer inline-block h-[10px] w-[36px] rounded-[2px]" aria-hidden="true" />
+              )}
+            </span>
+            <span className="text-[var(--border-strong)] shrink-0" aria-hidden="true">|</span>
+            <span className="shrink-0 inline-flex items-center gap-1 whitespace-nowrap text-[var(--text-muted)]">
+              RSI:{' '}
+              {indicators.rsiLast !== null ? (
+                <strong
+                  style={{
+                    color:
+                      indicators.rsiLast >= 70
+                        ? 'var(--negative)'
+                        : indicators.rsiLast <= 30
+                          ? 'var(--positive)'
+                          : 'var(--text-main)',
+                  }}
+                >
+                  {indicators.rsiLast.toFixed(1)}
+                </strong>
+              ) : (
+                <span className="skeleton-shimmer inline-block h-[10px] w-[28px] rounded-[2px]" aria-hidden="true" />
+              )}
+            </span>
+            <span className="text-[var(--border-strong)] shrink-0" aria-hidden="true">|</span>
+            <span className="shrink-0 inline-flex items-center gap-1 whitespace-nowrap text-[var(--text-muted)]">
+              VWAP Z:{' '}
+              {indicators.vwapZScore !== null ? (
+                <strong
+                  style={{
+                    color:
+                      Math.abs(indicators.vwapZScore) >= 2
+                        ? 'var(--neutral)'
+                        : 'var(--text-main)',
+                  }}
+                >
+                  {indicators.vwapZScore >= 0 ? '+' : ''}
+                  {indicators.vwapZScore.toFixed(2)}σ
+                </strong>
+              ) : (
+                <span className="skeleton-shimmer inline-block h-[10px] w-[34px] rounded-[2px]" aria-hidden="true" />
+              )}
+            </span>
+            <span className="text-[var(--border-strong)] shrink-0" aria-hidden="true">|</span>
+            <span className="shrink-0 inline-flex items-center gap-1 whitespace-nowrap text-[var(--text-muted)]">
+              ADX:{' '}
+              {indicators.adx.adxLast !== null ? (
+                <strong
+                  style={{
+                    color:
+                      indicators.superTrendLast?.direction === 1
+                        ? 'var(--positive)'
+                        : indicators.superTrendLast?.direction === -1
+                          ? 'var(--negative)'
+                          : 'var(--text-main)',
+                  }}
+                >
+                  {indicators.adx.adxLast.toFixed(1)}
+                  {indicators.superTrendLast?.direction === 1 ? '▲' : '▼'}
+                </strong>
+              ) : (
+                <span className="skeleton-shimmer inline-block h-[10px] w-[30px] rounded-[2px]" aria-hidden="true" />
+              )}
+            </span>
+            <span className="text-[var(--border-strong)] shrink-0" aria-hidden="true">|</span>
+            <span className="shrink-0 inline-flex items-center gap-1 whitespace-nowrap text-[var(--text-muted)]">
+              Δ5s:{' '}
+              {marketData.price > 0 ? (
+                <strong
+                  style={{
+                    color: orderFlow.delta5s >= 0 ? 'var(--positive)' : 'var(--negative)',
+                  }}
+                >
+                  {orderFlow.delta5s >= 0 ? '+' : ''}
+                  {formatCompactNumber(orderFlow.delta5s)}
+                </strong>
+              ) : (
+                <span className="skeleton-shimmer inline-block h-[10px] w-[32px] rounded-[2px]" aria-hidden="true" />
+              )}
+            </span>
+            <span className="text-[var(--border-strong)] shrink-0" aria-hidden="true">|</span>
+            <span className="shrink-0 whitespace-nowrap text-[var(--text-muted)]">
+              Uyum:{' '}
+              <strong className="text-[var(--positive)]">{confluence.buyScore}A</strong>
+              <span className="text-[var(--text-muted)]">/</span>
+              <strong className="text-[var(--negative)]">{confluence.sellScore}S</strong>
+            </span>
+            {microstructure && (
+              <>
+                <span className="text-[var(--border-strong)] shrink-0" aria-hidden="true">|</span>
+                <span className="shrink-0 whitespace-nowrap text-[var(--text-muted)]">
+                  Spread:{' '}
+                  <strong className="text-[var(--text-main)]">
+                    {microstructure.spreadBps.toFixed(1)}bps
+                  </strong>
+                </span>
+              </>
+            )}
+          </div>
+
+          {/* Collapsible Command Drawer (Desktop only; mobile/short-landscape uses CommandBottomSheet) */}
           {headerExpanded && (
-            <div className="hidden md:block px-3 pb-3 pt-2 border-t border-[var(--border)] space-y-2.5">
+            <div className="header-desktop-drawer hidden md:block px-3 pb-3 pt-2 border-t border-[var(--border)] space-y-2.5">
               {/* Row 1: Symbol, Timeframe, Connection, Theme, Sound, Start/Stop, Clear Markers */}
               <div className="flex flex-wrap items-center gap-2">
                 <select
@@ -510,9 +710,12 @@ export default function App() {
                 </select>
 
                 {/* Real WebSocket connection telemetry dot */}
-                <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded border border-[var(--border)] bg-[var(--input-bg)] text-[10px] font-mono-tabular">
+                <div
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded border border-[var(--border)] bg-[var(--input-bg)] text-[10px] font-mono-tabular max-w-[260px]"
+                  title={snapshot.connectionErrorReason ?? snapshot.connectionMessage}
+                >
                   <span
-                    className={`w-2 h-2 rounded-full ${
+                    className={`w-2 h-2 rounded-full shrink-0 ${
                       snapshot.connectionStatus === 'online' ? 'anim-live-dot' : ''
                     }`}
                     style={{
@@ -525,7 +728,9 @@ export default function App() {
                             : 'var(--negative)',
                     }}
                   />
-                  <span className="whitespace-nowrap">{snapshot.connectionMessage}</span>
+                  <span className="min-w-0 whitespace-normal break-words leading-tight">
+                    {snapshot.connectionMessage}
+                  </span>
                 </div>
 
                 <button
@@ -578,32 +783,40 @@ export default function App() {
                 </button>
               </div>
 
-              {/* Row 2: Live Market & Quant Telemetry Grid */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2 pt-2 border-t border-[var(--border)] font-mono-tabular">
-                <div className="min-w-0 px-2 py-1 rounded border border-[var(--border)] bg-[var(--input-bg)]">
+              {/* Row 2: Live Market & Quant Telemetry Strip (overflow-x-auto on compact/landscape, grid on sm+) */}
+              <div className="kpi-strip flex overflow-x-auto no-scrollbar gap-1.5 sm:grid sm:grid-cols-4 lg:grid-cols-8 sm:gap-2 pt-2 border-t border-[var(--border)] font-mono-tabular">
+                <div className="shrink-0 min-w-[104px] sm:min-w-0 px-2 py-1 rounded border border-[var(--border)] bg-[var(--input-bg)]">
                   <div className="text-[9px] text-[var(--text-muted)] tracking-wider truncate">
                     FİYAT
                   </div>
                   <div
                     ref={commandPriceRef}
-                    className="text-[12px] font-bold truncate"
+                    className={`text-[12px] font-bold truncate ${
+                      marketData.price > 0 ? '' : 'hidden'
+                    }`}
                     style={{ color: tickColor }}
                   >
-                    {marketData.price > 0 ? formatPrice(marketData.price) : '-'}
+                    {marketData.price > 0 ? formatPrice(marketData.price) : ''}
                   </div>
+                  {marketData.price <= 0 && (
+                    <div className="skeleton-shimmer h-[13px] w-[66%] rounded-[2px] mt-1" aria-hidden="true" />
+                  )}
                 </div>
                 <MetricCell
                   label="24s DEĞİŞİM"
                   value={marketData.price > 0 ? formatPercent(marketData.change24h) : '-'}
                   color={marketData.change24h >= 0 ? 'var(--positive)' : 'var(--negative)'}
+                  loading={marketData.price <= 0}
                 />
                 <MetricCell
                   label="24s HACİM"
                   value={marketData.volume24h > 0 ? `$${formatCompactNumber(marketData.volume24h)}` : '-'}
+                  loading={marketData.volume24h <= 0}
                 />
                 <MetricCell
                   label="VOLATİLİTE (ATR)"
                   value={indicators.atrLast !== null ? formatPrice(indicators.atrLast) : '-'}
+                  loading={indicators.atrLast === null}
                 />
                 <MetricCell
                   label="RSI (Wilder)"
@@ -617,6 +830,7 @@ export default function App() {
                           : 'var(--text-main)'
                       : undefined
                   }
+                  loading={indicators.rsiLast === null}
                 />
                 <MetricCell
                   label="VWAP Z-Skor"
@@ -632,6 +846,7 @@ export default function App() {
                         : 'var(--text-main)'
                       : undefined
                   }
+                  loading={indicators.vwapZScore === null}
                 />
                 <MetricCell
                   label="ADX / Trend"
@@ -649,11 +864,13 @@ export default function App() {
                         ? 'var(--negative)'
                         : undefined
                   }
+                  loading={indicators.adx.adxLast === null}
                 />
                 <MetricCell
                   label="CVD / Delta 5s"
                   value={`${orderFlow.delta5s >= 0 ? '+' : ''}${formatCompactNumber(orderFlow.delta5s)}`}
                   color={orderFlow.delta5s >= 0 ? 'var(--positive)' : 'var(--negative)'}
+                  loading={marketData.price <= 0}
                 />
               </div>
 
@@ -742,11 +959,7 @@ export default function App() {
         {/* 3. MAIN WORKSPACE — Chart + Order Book Heatmap */}
         <main
           className={`workspace-main-landscape flex-1 min-h-0 flex flex-col rounded-md border border-[var(--border)] bg-[var(--panel-bg)] overflow-hidden ${
-            bothHidden
-              ? ''
-              : showChart && showHeatmap
-                ? 'max-md:shrink-0 max-md:min-h-[520px]'
-                : 'max-md:shrink-0 max-md:min-h-[340px]'
+            bothHidden ? '' : 'max-md:min-h-0'
           }`}
         >
           {!snapshot.isRunning && snapshot.candleCount === 0 && !bothHidden && (
@@ -782,19 +995,29 @@ export default function App() {
                 }
                 lastFlash={snapshot.lastFlash}
                 delta5s={orderFlow.delta5s}
+                fullHeight={!showHeatmap}
                 visible={showChart}
               />
 
-              <OrderBookHeatmap
-                ref={heatmapRef}
-                theme={effectiveTheme}
-                microstructure={microstructure}
-                recentSpoofs={snapshot.recentSpoofs}
-                anomalyReport={snapshot.anomalyReport}
-                visible={showHeatmap}
-                fullHeight={heatmapOnly}
-                currentPrice={marketData.price}
-              />
+              <div
+                ref={heatmapAnchorRef}
+                className={showHeatmap ? 'contents' : 'hidden'}
+              >
+                <OrderBookHeatmap
+                  ref={heatmapRef}
+                  theme={effectiveTheme}
+                  microstructure={microstructure}
+                  recentSpoofs={snapshot.recentSpoofs}
+                  anomalyReport={snapshot.anomalyReport}
+                  visible={showHeatmap}
+                  fullHeight={heatmapOnly}
+                  currentPrice={marketData.price}
+                  connectionStatus={snapshot.connectionStatus}
+                  connectionMessage={snapshot.connectionMessage}
+                  connectionErrorReason={snapshot.connectionErrorReason}
+                  onRetry={handleStart}
+                />
+              </div>
             </div>
           )}
 
@@ -878,7 +1101,7 @@ export default function App() {
 
       <NotificationStack
         toasts={toasts}
-        onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))}
+        onDismiss={dismissToast}
       />
 
       <OfflineIndicator />
@@ -903,8 +1126,9 @@ export default function App() {
         tickColor={tickColor}
       />
 
-      {/* Mobile Fixed Bottom Navigation */}
+      {/* Mobile Fixed Bottom Navigation (segmented single active tab + layer indicators) */}
       <MobileBottomNav
+        activePanel={mobileActivePanel}
         showChart={showChart}
         showHeatmap={showHeatmap}
         commandOpen={mobileCommandOpen}
@@ -917,14 +1141,30 @@ export default function App() {
           setMobileCommandOpen(false);
           setSignalsOpen(false);
           setSettingsOpen(false);
-          setShowChart((v) => (hadOverlay ? true : showHeatmap ? !v : true));
+          if (hadOverlay || mobileActivePanel !== 'chart') {
+            setMobileActivePanel('chart');
+            setShowChart(true);
+          } else {
+            // Second tap on active Grafik tab toggles the companion layer (split vs focused view)
+            setShowHeatmap((v) => !v);
+          }
         }}
         onSelectHeatmap={() => {
           const hadOverlay = mobileCommandOpen || signalsOpen || settingsOpen;
           setMobileCommandOpen(false);
           setSignalsOpen(false);
           setSettingsOpen(false);
-          setShowHeatmap((v) => (hadOverlay ? true : showChart ? !v : true));
+          if (hadOverlay || mobileActivePanel !== 'heatmap') {
+            setMobileActivePanel('heatmap');
+            setShowHeatmap(true);
+            setTimeout(() => {
+              const target = heatmapAnchorRef.current?.firstElementChild as HTMLElement | null;
+              target?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+            }, 60);
+          } else {
+            // Second tap on active Isı tab toggles the companion layer (split vs focused view)
+            setShowChart((v) => !v);
+          }
         }}
         onSelectCommand={() => {
           setSignalsOpen(false);
@@ -950,20 +1190,26 @@ function MetricCell({
   label,
   value,
   color,
+  loading = false,
 }: {
   label: string;
   value: string;
   color?: string;
+  loading?: boolean;
 }) {
   return (
-    <div className="min-w-0 px-2 py-1 rounded border border-[var(--border)] bg-[var(--input-bg)]">
+    <div className="shrink-0 min-w-[104px] sm:min-w-0 px-2 py-1 rounded border border-[var(--border)] bg-[var(--input-bg)]">
       <div className="text-[9px] text-[var(--text-muted)] tracking-wider truncate">{label}</div>
-      <div
-        className="text-[12px] font-bold truncate"
-        style={{ color: color ?? 'var(--text-main)' }}
-      >
-        {value}
-      </div>
+      {loading ? (
+        <div className="skeleton-shimmer h-[13px] w-[66%] rounded-[2px] mt-1" aria-hidden="true" />
+      ) : (
+        <div
+          className="text-[12px] font-bold truncate"
+          style={{ color: color ?? 'var(--text-main)' }}
+        >
+          {value}
+        </div>
+      )}
     </div>
   );
 }

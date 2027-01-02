@@ -457,6 +457,7 @@ export interface EngineSnapshot {
   feedSource: FeedSource;
   connectionStatus: ConnectionStatus;
   connectionMessage: string;
+  connectionErrorReason?: string | null;
   currentSymbol: string;
   currentTimeframe: Timeframe;
   marketData: MarketData;

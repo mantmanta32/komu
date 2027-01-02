@@ -1,6 +1,7 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
-import { X } from 'lucide-react';
+import { Activity, AlertTriangle, Loader2, RotateCw, WifiOff, X } from 'lucide-react';
 import type {
+  ConnectionStatus,
   HeatmapSnapshot,
   MarketAnomalyReport,
   OrderBook,
@@ -49,6 +50,10 @@ interface OrderBookHeatmapProps {
   visible: boolean;
   fullHeight: boolean;
   currentPrice: number;
+  connectionStatus?: ConnectionStatus;
+  connectionMessage?: string;
+  connectionErrorReason?: string | null;
+  onRetry?: () => void;
 }
 
 function hexToRgb(hex: string): [number, number, number] {
@@ -63,7 +68,19 @@ function hexToRgb(hex: string): [number, number, number] {
 
 export const OrderBookHeatmap = forwardRef<OrderBookHeatmapHandle, OrderBookHeatmapProps>(
   function OrderBookHeatmap(
-    { theme, microstructure, recentSpoofs = [], anomalyReport, visible, fullHeight, currentPrice },
+    {
+      theme,
+      microstructure,
+      recentSpoofs = [],
+      anomalyReport,
+      visible,
+      fullHeight,
+      currentPrice,
+      connectionStatus = 'offline',
+      connectionMessage = 'BAĞLANTI YOK',
+      connectionErrorReason = null,
+      onRetry,
+    },
     ref
   ) {
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -77,6 +94,7 @@ export const OrderBookHeatmap = forwardRef<OrderBookHeatmapHandle, OrderBookHeat
       history: [],
     });
     const [mode, setMode] = useState<'hybrid' | 'depth'>('hybrid');
+    const [hasBookData, setHasBookData] = useState(false);
     const [selectedLevel, setSelectedLevel] = useState<InspectedOrderLevel | null>(null);
     const depthHitBoxesRef = useRef<DepthHitBox[]>([]);
     const heatmapBoundsRef = useRef<HeatmapBounds | null>(null);
@@ -135,11 +153,9 @@ export const OrderBookHeatmap = forwardRef<OrderBookHeatmapHandle, OrderBookHeat
       const [negR, negG, negB] = hexToRgb(negHex);
 
       const { book, ms, history } = dataRef.current;
-      if (!book.bids.length || !book.asks.length) {
-        ctx.fillStyle = textSec;
-        ctx.font = '11px "JetBrains Mono", monospace';
-        ctx.textAlign = 'center';
-        ctx.fillText('Emir defteri verisi bekleniyor — SİSTEMİ BAŞLAT ile canlı akışı açın', width / 2, height / 2);
+      const nextHasBook = book.bids.length > 0 && book.asks.length > 0;
+      setHasBookData((prev) => (prev === nextHasBook ? prev : nextHasBook));
+      if (!nextHasBook) {
         return;
       }
 
@@ -721,8 +737,8 @@ export const OrderBookHeatmap = forwardRef<OrderBookHeatmapHandle, OrderBookHeat
           visible ? '' : 'hidden'
         } ${
           fullHeight
-            ? 'workspace-heatmap-pane-full flex-1 h-auto max-md:flex-[1_0_320px] max-md:min-h-[320px]'
-            : 'flex-[0_0_210px] h-[210px] max-md:flex-[0_0_200px] max-md:h-[200px]'
+            ? 'workspace-heatmap-pane-full flex-1 h-auto max-md:min-h-[300px]'
+            : 'flex-[0_0_210px] h-[210px] max-md:flex-[1_1_auto] max-md:h-auto max-md:min-h-[180px] max-md:max-h-[44dvh]'
         }`}
       >
         <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 px-3 py-1.5 border-b border-[var(--border)] shrink-0">
@@ -910,6 +926,149 @@ export const OrderBookHeatmap = forwardRef<OrderBookHeatmapHandle, OrderBookHeat
             className="block w-full h-full cursor-pointer select-none"
             title="Seviye detayı için dokunun veya basılı tutun"
           />
+          {!hasBookData && (() => {
+            const isConnecting =
+              connectionStatus === 'connecting' || connectionStatus === 'reconnecting';
+            const isError =
+              connectionStatus === 'offline' && Boolean(connectionErrorReason);
+            const isStopped =
+              connectionStatus === 'offline' &&
+              !isError &&
+              connectionMessage === 'BAĞLANTI KESİLDİ';
+
+            const accentColor = isError
+              ? 'var(--negative)'
+              : isConnecting
+                ? 'var(--neutral)'
+                : isStopped
+                  ? 'var(--text-secondary)'
+                  : 'var(--primary)';
+
+            const accentBg = isError
+              ? 'var(--negative-soft)'
+              : isConnecting
+                ? 'var(--neutral-soft)'
+                : 'var(--primary-soft)';
+
+            const title = isError
+              ? connectionMessage || 'BAĞLANTI HATASI'
+              : isConnecting
+                ? connectionMessage || 'BAĞLANIYOR...'
+                : isStopped
+                  ? 'Emir defteri akışı durduruldu'
+                  : 'Emir defteri verisi bekleniyor';
+
+            const reasonText = isError
+              ? connectionErrorReason
+              : isConnecting
+                ? connectionErrorReason || 'Canlı emir defteri verisi hazırlanıyor.'
+                : isStopped
+                  ? 'Canlı derinlik ve ısı haritası için yeniden başlatın.'
+                  : 'Canlı akışı açmak için sistemi başlatın.';
+
+            const showRetryButton = !isConnecting && Boolean(onRetry);
+            const buttonLabel = isError || isStopped ? 'Yeniden Dene' : 'SİSTEMİ BAŞLAT';
+
+            return (
+              <div
+                className="absolute inset-0 overflow-hidden pointer-events-none"
+                role="status"
+                aria-live="polite"
+              >
+                {/* Fading liquidity heatmap grid + depth bar skeleton */}
+                <div
+                  className="absolute inset-0 flex flex-col sm:flex-row gap-px bg-[var(--border)]/40"
+                  aria-hidden="true"
+                >
+                  {/* Time-series fading heat cells */}
+                  <div className="flex-[1_1_58%] grid grid-cols-10 grid-rows-6 gap-1 p-2 bg-[var(--panel-bg)]">
+                    {Array.from({ length: 60 }).map((_, idx) => {
+                      const row = Math.floor(idx / 10);
+                      const col = idx % 10;
+                      const isAskBand = row < 3;
+                      const intensity = ((row * 7 + col * 5) % 4) + 1;
+                      const cellBg =
+                        intensity === 1
+                          ? 'var(--border-strong)'
+                          : isAskBand
+                            ? 'var(--negative-soft)'
+                            : 'var(--positive-soft)';
+                      return (
+                        <span
+                          key={idx}
+                          className="skeleton-cell-pulse rounded-[2px]"
+                          style={{
+                            backgroundColor: cellBg,
+                            animationDelay: `${((col * 130 + row * 90) % 1800)}ms`,
+                          }}
+                        />
+                      );
+                    })}
+                  </div>
+
+                  {/* Compact depth bars skeleton */}
+                  <div className="flex-[1_1_42%] flex flex-col justify-center gap-1.5 px-3 py-2 bg-[var(--panel-bg)]">
+                    {[62, 46, 78, 34, 52, 84, 42, 66].map((w, idx) => (
+                      <div key={idx} className="flex items-center gap-2">
+                        <span className="skeleton-shimmer h-[7px] w-10 rounded-[2px] shrink-0" />
+                        <span
+                          className="skeleton-cell-pulse h-[9px] rounded-[2px]"
+                          style={{
+                            width: `${w}%`,
+                            backgroundColor: idx < 4 ? 'var(--negative-soft)' : 'var(--positive-soft)',
+                            animationDelay: `${idx * 140}ms`,
+                          }}
+                        />
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Centered wrapped icon status card */}
+                <div className="absolute inset-0 flex items-center justify-center p-3 overflow-y-auto">
+                  <div className="pointer-events-auto w-full max-w-[340px] rounded-lg border border-[var(--border-strong)] bg-[var(--panel-bg)]/90 backdrop-blur-[2px] px-3.5 py-3 shadow-lg flex flex-col items-center text-center gap-2">
+                    <div
+                      className="w-9 h-9 rounded-full flex items-center justify-center shrink-0"
+                      style={{ backgroundColor: accentBg, color: accentColor }}
+                    >
+                      {isError ? (
+                        <AlertTriangle size={18} />
+                      ) : isConnecting ? (
+                        <Loader2 size={18} className="animate-spin" />
+                      ) : isStopped ? (
+                        <WifiOff size={18} />
+                      ) : (
+                        <Activity size={18} />
+                      )}
+                    </div>
+                    <div className="min-w-0 w-full space-y-1">
+                      <div
+                        className="text-[12px] font-bold font-display tracking-wide whitespace-normal break-words leading-snug"
+                        style={{ color: isError ? 'var(--negative)' : 'var(--text-main)' }}
+                      >
+                        {title}
+                      </div>
+                      {reasonText && (
+                        <p className="text-[11px] font-mono-tabular text-[var(--text-secondary)] whitespace-normal break-words leading-snug">
+                          {reasonText}
+                        </p>
+                      )}
+                    </div>
+                    {showRetryButton && (
+                      <button
+                        type="button"
+                        onClick={onRetry}
+                        className="term-btn term-btn-active min-h-[44px] px-4 text-[11px] font-bold mt-0.5 touch-manipulation"
+                      >
+                        <RotateCw size={13} />
+                        <span>{buttonLabel}</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
         </div>
 
         {/* Order Book Level Detail Bottom Sheet */}

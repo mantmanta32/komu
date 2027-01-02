@@ -4,9 +4,14 @@ import {
   Terminal,
   BellRing,
   SlidersHorizontal,
+  ChevronUp,
+  ChevronDown,
 } from 'lucide-react';
 
+export type MobilePanel = 'chart' | 'heatmap';
+
 interface MobileBottomNavProps {
+  activePanel: MobilePanel;
   showChart: boolean;
   showHeatmap: boolean;
   commandOpen: boolean;
@@ -22,6 +27,7 @@ interface MobileBottomNavProps {
 }
 
 export function MobileBottomNav({
+  activePanel,
   showChart,
   showHeatmap,
   commandOpen,
@@ -35,70 +41,87 @@ export function MobileBottomNav({
   onSelectSignals,
   onSelectSettings,
 }: MobileBottomNavProps) {
-  const chartActive = showChart && !commandOpen && !signalsOpen && !settingsOpen;
-  const heatmapActive = showHeatmap && !commandOpen && !signalsOpen && !settingsOpen;
+  // Strictly single active tab (segmented/radio semantics — never highlight two tabs at once)
+  const activeTab: MobilePanel | 'command' | 'signals' | 'settings' = settingsOpen
+    ? 'settings'
+    : signalsOpen
+      ? 'signals'
+      : commandOpen
+        ? 'command'
+        : activePanel;
 
   const items = [
     {
-      key: 'chart',
+      key: 'chart' as const,
       label: 'Grafik',
       Icon: CandlestickChart,
-      active: chartActive,
+      active: activeTab === 'chart',
       onClick: onSelectChart,
       badge: 0,
       dot: false,
+      layerVisible: showChart,
+      ariaLabel: `Grafik paneli (katman ${showChart ? 'açık' : 'kapalı'})`,
     },
     {
-      key: 'heatmap',
+      key: 'heatmap' as const,
       label: 'Isı',
       Icon: Layers,
-      active: heatmapActive,
+      active: activeTab === 'heatmap',
       onClick: onSelectHeatmap,
       badge: 0,
       dot: false,
+      layerVisible: showHeatmap,
+      ariaLabel: `Isı haritası paneli (katman ${showHeatmap ? 'açık' : 'kapalı'})`,
     },
     {
-      key: 'command',
+      key: 'command' as const,
       label: 'Komuta',
       Icon: Terminal,
-      active: commandOpen,
+      active: activeTab === 'command',
       onClick: onSelectCommand,
       badge: 0,
       dot: isRunning,
+      layerVisible: undefined as boolean | undefined,
+      ariaLabel: 'Komuta alt paneli',
     },
     {
-      key: 'signals',
+      key: 'signals' as const,
       label: 'Sinyal',
       Icon: BellRing,
-      active: signalsOpen,
+      active: activeTab === 'signals',
       onClick: onSelectSignals,
       badge: signalBadgeCount,
       dot: false,
+      layerVisible: undefined as boolean | undefined,
+      ariaLabel: `Sinyaller paneli${signalBadgeCount > 0 ? ` (${signalBadgeCount})` : ''}`,
     },
     {
-      key: 'settings',
+      key: 'settings' as const,
       label: 'Ayarlar',
       Icon: SlidersHorizontal,
-      active: settingsOpen,
+      active: activeTab === 'settings',
       onClick: onSelectSettings,
       badge: 0,
       dot: false,
+      layerVisible: undefined as boolean | undefined,
+      ariaLabel: 'Ayarlar ve optimizasyon',
     },
   ];
 
   return (
     <nav
-      className="fixed bottom-0 left-0 right-0 z-[1200] md:hidden border-t border-[var(--border-strong)] bg-[var(--panel-bg)]/95 backdrop-blur-md pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]"
+      className="mobile-bottom-nav fixed bottom-0 left-0 right-0 z-[1200] md:hidden border-t border-[var(--border-strong)] bg-[var(--panel-bg)]/95 backdrop-blur-md pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]"
       aria-label="Mobil alt navigasyon"
     >
-      <div className="grid grid-cols-5 h-[56px] [@media(orientation:landscape)_and_(max-height:480px)]:h-[46px]">
-        {items.map(({ key, label, Icon, active, onClick, badge, dot }) => (
+      <div className="mobile-bottom-nav-inner grid grid-cols-5 h-[56px] sm:h-[52px]">
+        {items.map(({ key, label, Icon, active, onClick, badge, dot, layerVisible, ariaLabel }) => (
           <button
             key={key}
             type="button"
             onClick={onClick}
+            aria-label={ariaLabel}
             aria-current={active ? 'page' : undefined}
-            className={`relative flex flex-col items-center justify-center gap-0.5 min-h-[48px] text-[10px] font-semibold cursor-pointer touch-manipulation transition-colors ${
+            className={`mobile-bottom-nav-btn relative flex flex-col items-center justify-center gap-0.5 min-h-[44px] text-[10px] font-semibold cursor-pointer touch-manipulation transition-colors ${
               active
                 ? 'text-[var(--primary)] bg-[var(--primary-soft)]/50'
                 : 'text-[var(--text-secondary)] hover:text-[var(--text-main)]'
@@ -123,8 +146,26 @@ export function MobileBottomNav({
                   aria-hidden="true"
                 />
               )}
+              {layerVisible !== undefined && (
+                <span
+                  className={`absolute -top-0.5 -right-1.5 w-1.5 h-1.5 rounded-full ${
+                    layerVisible
+                      ? 'bg-[var(--positive)]'
+                      : 'border border-[var(--text-muted)] bg-transparent'
+                  }`}
+                  aria-hidden="true"
+                />
+              )}
             </span>
-            <span className="leading-none">{label}</span>
+            <span className="inline-flex items-center gap-0.5 leading-none">
+              <span>{label}</span>
+              {layerVisible !== undefined &&
+                (layerVisible ? (
+                  <ChevronUp size={9} strokeWidth={2.5} aria-hidden="true" />
+                ) : (
+                  <ChevronDown size={9} strokeWidth={2.5} aria-hidden="true" />
+                ))}
+            </span>
           </button>
         ))}
       </div>

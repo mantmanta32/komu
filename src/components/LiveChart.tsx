@@ -40,6 +40,7 @@ interface LiveChartProps {
   onToggleOverlay: (key: keyof ChartOverlayConfig) => void;
   lastFlash: { type: 'buy' | 'sell' | 'tp' | 'sl' | 'war'; ts: number } | null;
   delta5s?: number;
+  fullHeight?: boolean;
   visible: boolean;
 }
 
@@ -57,6 +58,17 @@ function getCssVar(name: string, fallback: string): string {
   return val || fallback;
 }
 
+// Deterministic stylized grey candlestick bars [wickTop%, wickBottom%, bodyTop%, bodyBottom%, vol%]
+const SKELETON_CANDLES: ReadonlyArray<[number, number, number, number, number]> = [
+  [54, 76, 58, 70, 26], [49, 71, 54, 65, 34], [46, 68, 52, 62, 22], [41, 64, 46, 56, 42],
+  [44, 66, 48, 58, 30], [39, 61, 44, 54, 38], [35, 58, 40, 50, 48], [38, 60, 42, 52, 28],
+  [43, 66, 48, 59, 36], [47, 70, 52, 64, 44], [45, 67, 50, 60, 24], [38, 62, 43, 55, 52],
+  [33, 57, 38, 49, 60], [29, 51, 34, 43, 46], [32, 54, 37, 46, 32], [35, 58, 40, 50, 38],
+  [30, 53, 35, 45, 44], [25, 48, 30, 40, 54], [28, 51, 33, 43, 30], [31, 55, 36, 48, 40],
+  [26, 49, 31, 42, 50], [22, 45, 27, 37, 58], [24, 47, 29, 39, 34], [20, 44, 25, 35, 46],
+  [18, 41, 22, 33, 42], [21, 43, 25, 36, 36],
+];
+
 export const LiveChart = forwardRef<LiveChartHandle, LiveChartProps>(function LiveChart(
   {
     theme,
@@ -70,6 +82,7 @@ export const LiveChart = forwardRef<LiveChartHandle, LiveChartProps>(function Li
     onToggleOverlay,
     lastFlash,
     delta5s = 0,
+    fullHeight = false,
     visible,
   },
   ref
@@ -96,6 +109,7 @@ export const LiveChart = forwardRef<LiveChartHandle, LiveChartProps>(function Li
   const [flashColor, setFlashColor] = useState<string>('transparent');
   const [flashKey, setFlashKey] = useState(0);
   const [layersOpen, setLayersOpen] = useState(false);
+  const [hasCandleData, setHasCandleData] = useState(false);
   const [crosshairInfo, setCrosshairInfo] = useState<CrosshairInfo | null>(null);
   const lastTapRef = useRef<number>(0);
 
@@ -495,6 +509,19 @@ export const LiveChart = forwardRef<LiveChartHandle, LiveChartProps>(function Li
     }
     dynamicPriceLinesRef.current = [];
 
+    // Build prioritized price-line descriptors: dashed/dotted lines + short labels
+    // Axis labels only appear while crosshair is active, with progressive overlap suppression
+    const crosshairActive = crosshairInfo !== null;
+    interface LineSpec {
+      price: number;
+      color: string;
+      lineStyle: LineStyle;
+      shortTitle: string;
+      fullTitle: string;
+      priority: number;
+    }
+    const specs: LineSpec[] = [];
+
     // Show TP/SL/Entry lines ONLY for 1 signal: user-focused active signal, or latest active signal
     if (overlays.activeLevels) {
       const symbolActive = signals.filter((s) => s.symbol === symbol && s.status === 'active');
@@ -503,66 +530,100 @@ export const LiveChart = forwardRef<LiveChartHandle, LiveChartProps>(function Li
         symbolActive[0];
 
       if (target) {
-        dynamicPriceLinesRef.current.push(
-          series.createPriceLine({
-            price: target.price,
-            color: getCssVar('--primary', '#38bdf8'),
-            lineWidth: 1,
-            lineStyle: LineStyle.Dotted,
-            axisLabelVisible: true,
-            title: `${target.direction === 'buy' ? 'AL' : 'SAT'}`,
-          }),
-          series.createPriceLine({
+        specs.push(
+          {
             price: target.tp,
             color: pos,
-            lineWidth: 1,
             lineStyle: LineStyle.Dashed,
-            axisLabelVisible: true,
-            title: 'TP',
-          }),
-          series.createPriceLine({
+            shortTitle: 'TP',
+            fullTitle: 'TP',
+            priority: 100,
+          },
+          {
             price: target.sl,
             color: neg,
-            lineWidth: 1,
             lineStyle: LineStyle.Dashed,
-            axisLabelVisible: true,
-            title: 'SL',
-          })
+            shortTitle: 'SL',
+            fullTitle: 'SL',
+            priority: 95,
+          },
+          {
+            price: target.price,
+            color: getCssVar('--primary', '#38bdf8'),
+            lineStyle: LineStyle.Dotted,
+            shortTitle: 'E',
+            fullTitle: target.direction === 'buy' ? 'AL' : 'SAT',
+            priority: 85,
+          }
         );
       }
     }
 
-    // Volume Profile POC / VAH / VAL lines
+    // Volume Profile POC / VAH / VAL dashed/dotted lines
     if (overlays.volumeProfile && indicators.volumeProfile) {
       const vp = indicators.volumeProfile;
-      dynamicPriceLinesRef.current.push(
-        series.createPriceLine({
+      specs.push(
+        {
           price: vp.poc,
           color: '#f59e0b',
-          lineWidth: 1,
-          lineStyle: LineStyle.Solid,
-          axisLabelVisible: true,
-          title: 'POC',
-        }),
-        series.createPriceLine({
+          lineStyle: LineStyle.Dashed,
+          shortTitle: 'P',
+          fullTitle: 'POC',
+          priority: 60,
+        },
+        {
           price: vp.vah,
           color: 'rgba(245, 158, 11, 0.55)',
-          lineWidth: 1,
           lineStyle: LineStyle.Dotted,
-          axisLabelVisible: true,
-          title: 'VAH',
-        }),
-        series.createPriceLine({
+          shortTitle: 'H',
+          fullTitle: 'VAH',
+          priority: 40,
+        },
+        {
           price: vp.val,
           color: 'rgba(245, 158, 11, 0.55)',
-          lineWidth: 1,
           lineStyle: LineStyle.Dotted,
-          axisLabelVisible: true,
-          title: 'VAL',
+          shortTitle: 'L',
+          fullTitle: 'VAL',
+          priority: 35,
+        }
+      );
+    }
+
+    // Sort by priority so highest-priority badges win when prices cluster closely
+    specs.sort((a, b) => b.priority - a.priority);
+    const refP = currentPrice || (specs[0]?.price ?? 0);
+    const minGap = refP > 0 ? refP * 0.0035 : 0; // ~0.35% minimum vertical separation
+    const shownPrices: number[] = [];
+
+    for (const sp of specs) {
+      const tooClose = shownPrices.some((p) => Math.abs(p - sp.price) < minGap);
+      const showLabel = crosshairActive && !tooClose;
+      if (showLabel) shownPrices.push(sp.price);
+
+      dynamicPriceLinesRef.current.push(
+        series.createPriceLine({
+          price: sp.price,
+          color: sp.color,
+          lineWidth: 1,
+          lineStyle: sp.lineStyle,
+          axisLabelVisible: showLabel,
+          title: showLabel ? sp.fullTitle : sp.shortTitle,
         })
       );
     }
-  }, [signals, focusedSignalId, symbol, hiddenMarkerIds, overlays.activeLevels, overlays.volumeProfile, indicators.volumeProfile, theme]);
+  }, [
+    signals,
+    focusedSignalId,
+    symbol,
+    hiddenMarkerIds,
+    overlays.activeLevels,
+    overlays.volumeProfile,
+    indicators.volumeProfile,
+    theme,
+    crosshairInfo !== null,
+    currentPrice > 0 ? Math.round(currentPrice / Math.max(1e-8, currentPrice * 0.005)) : 0,
+  ]);
 
   // Trigger brief edge glow flash on signals / TP / SL / War mode
   useEffect(() => {
@@ -583,6 +644,8 @@ export const LiveChart = forwardRef<LiveChartHandle, LiveChartProps>(function Li
     setFullData(candles: Candle[], ind: IndicatorSnapshot) {
       lastCandlesRef.current = candles;
       lastIndicatorsRef.current = ind;
+      const nextHas = candles.length > 0;
+      setHasCandleData((prev) => (prev === nextHas ? prev : nextHas));
       if (!candleSeriesRef.current || !volumeSeriesRef.current || !chartRef.current) return;
 
       const candleData = candles.map((c) => ({
@@ -624,6 +687,8 @@ export const LiveChart = forwardRef<LiveChartHandle, LiveChartProps>(function Li
         const c = pendingCandleRef.current;
         pendingCandleRef.current = null;
         if (!c || !candleSeriesRef.current || !volumeSeriesRef.current) return;
+
+        setHasCandleData((prev) => (prev ? prev : true));
 
         const arr = lastCandlesRef.current;
         const prevLast = arr.length > 0 ? arr[arr.length - 1] : null;
@@ -690,10 +755,73 @@ export const LiveChart = forwardRef<LiveChartHandle, LiveChartProps>(function Li
 
   return (
     <div
-      className={`workspace-chart-pane relative flex-1 min-h-0 overflow-hidden max-md:flex-[1_0_320px] max-md:min-h-[320px] ${visible ? 'flex' : 'hidden'}`}
+      className={`workspace-chart-pane relative flex-1 min-h-0 overflow-hidden ${
+        fullHeight
+          ? 'max-md:min-h-[300px]'
+          : 'max-md:flex-[1_1_48dvh] max-md:min-h-[220px] max-md:max-h-[48dvh]'
+      } ${visible ? 'flex' : 'hidden'}`}
       style={{ background: 'transparent' }}
     >
       <div ref={containerRef} className="w-full h-full" />
+
+      {/* Grey candlestick skeleton shown before live candles arrive */}
+      {!hasCandleData && (
+        <div
+          className="pointer-events-none absolute inset-0 z-10 overflow-hidden bg-[var(--bg)]/60"
+          aria-hidden="true"
+        >
+          {/* Subtle horizontal grid lines */}
+          {[18, 36, 54, 72, 86].map((topPct) => (
+            <div
+              key={topPct}
+              className="absolute left-0 right-14 border-t border-dashed border-[var(--border)]/70"
+              style={{ top: `${topPct}%` }}
+            />
+          ))}
+
+          {/* Right price-axis skeleton ticks */}
+          <div className="absolute top-0 right-2 bottom-6 w-10 flex flex-col justify-between py-6">
+            {[0, 1, 2, 3, 4].map((idx) => (
+              <span
+                key={idx}
+                className="skeleton-shimmer h-[9px] w-full rounded-[2px]"
+              />
+            ))}
+          </div>
+
+          {/* Stylized grey candles + volume bars */}
+          <div className="absolute left-3 right-16 top-10 bottom-6 flex items-end justify-between gap-[3px] sm:gap-[5px]">
+            {SKELETON_CANDLES.map(([wickTop, wickBottom, bodyTop, bodyBottom, volH], idx) => (
+              <div key={idx} className="relative flex-1 h-full min-w-[4px] max-w-[14px]">
+                {/* Wick */}
+                <span
+                  className="absolute left-1/2 -translate-x-1/2 w-[1.5px] rounded-full bg-[var(--text-muted)]/35"
+                  style={{
+                    top: `${wickTop}%`,
+                    height: `${Math.max(8, wickBottom - wickTop)}%`,
+                  }}
+                />
+                {/* Candle body */}
+                <span
+                  className="absolute inset-x-[1px] rounded-[2px] bg-[var(--border-strong)]/75"
+                  style={{
+                    top: `${bodyTop}%`,
+                    height: `${Math.max(4, bodyBottom - bodyTop)}%`,
+                  }}
+                />
+                {/* Volume histogram bar */}
+                <span
+                  className="absolute bottom-0 inset-x-[1px] rounded-t-[1px] bg-[var(--border-strong)]/40"
+                  style={{ height: `${Math.round(volH * 0.24)}%` }}
+                />
+              </div>
+            ))}
+          </div>
+
+          {/* GPU shimmer sheen */}
+          <div className="skeleton-sweep-overlay absolute inset-0" />
+        </div>
+      )}
 
       {/* GPU-composited border flash on signal / TP / SL / War trigger */}
       {flashKey > 0 && (
@@ -756,6 +884,20 @@ export const LiveChart = forwardRef<LiveChartHandle, LiveChartProps>(function Li
         </button>
       </div>
 
+      {/* Compact single-line Volume Profile mini-readout (POC / VAH / VAL) — visible when crosshair idle */}
+      {!crosshairInfo && overlays.volumeProfile && indicators.volumeProfile && (
+        <div className="pointer-events-none absolute z-20 left-2 top-[58px] md:top-[44px] max-w-[calc(100%-76px)] px-2 py-0.5 rounded border border-[var(--border)] bg-[var(--panel-bg)]/82 backdrop-blur-xs font-mono-tabular text-[9px] text-[var(--text-secondary)] truncate whitespace-nowrap">
+          <span className="text-[var(--neutral)] font-semibold">POC</span>{' '}
+          {formatPrice(indicators.volumeProfile.poc)}
+          <span className="mx-1 text-[var(--text-muted)]">·</span>
+          <span className="text-[var(--text-muted)]">VAH</span>{' '}
+          {formatPrice(indicators.volumeProfile.vah)}
+          <span className="mx-1 text-[var(--text-muted)]">·</span>
+          <span className="text-[var(--text-muted)]">VAL</span>{' '}
+          {formatPrice(indicators.volumeProfile.val)}
+        </div>
+      )}
+
       {/* Live Crosshair Info Card (Price, RSI, Delta) */}
       {crosshairInfo && (
         <div
@@ -816,8 +958,12 @@ export const LiveChart = forwardRef<LiveChartHandle, LiveChartProps>(function Li
         </div>
       )}
 
-      {/* TradingView-style zoom controls — bottom-right above time axis (horizontal row on mobile) */}
-      <div className="absolute bottom-8 right-16 z-30 flex flex-row gap-1.5">
+      {/* Slim 34px vertical zoom rail — bottom-right beside price axis, full 44x44 touch targets */}
+      <div
+        className="absolute bottom-8 right-[60px] z-30 flex flex-col w-[34px] rounded-lg border border-[var(--border-strong)] bg-[var(--panel-bg)]/82 backdrop-blur-sm shadow-md divide-y divide-[var(--border)] overflow-visible"
+        role="group"
+        aria-label="Grafik yakınlaştırma kontrolleri"
+      >
         <button
           type="button"
           onClick={() => {
@@ -830,9 +976,9 @@ export const LiveChart = forwardRef<LiveChartHandle, LiveChartProps>(function Li
           }}
           title="Yakınlaştır"
           aria-label="Yakınlaştır"
-          className="min-w-[40px] min-h-[40px] max-md:min-w-[44px] max-md:min-h-[44px] p-2 flex items-center justify-center rounded-md border border-[var(--border-strong)] bg-[var(--panel-bg)]/90 text-[var(--text-main)] hover:border-[var(--primary)] hover:bg-[var(--hover-bg)] backdrop-blur-sm shadow-sm cursor-pointer transition-colors touch-manipulation"
+          className="relative w-full min-h-[44px] p-2 flex items-center justify-center rounded-t-lg text-[var(--text-main)] hover:text-[var(--primary)] hover:bg-[var(--hover-bg)]/80 cursor-pointer transition-colors touch-manipulation before:content-[''] before:absolute before:inset-y-0 before:-inset-x-[5px]"
         >
-          <Plus size={16} />
+          <Plus size={15} />
         </button>
         <button
           type="button"
@@ -846,18 +992,18 @@ export const LiveChart = forwardRef<LiveChartHandle, LiveChartProps>(function Li
           }}
           title="Uzaklaştır"
           aria-label="Uzaklaştır"
-          className="min-w-[40px] min-h-[40px] max-md:min-w-[44px] max-md:min-h-[44px] p-2 flex items-center justify-center rounded-md border border-[var(--border-strong)] bg-[var(--panel-bg)]/90 text-[var(--text-main)] hover:border-[var(--primary)] hover:bg-[var(--hover-bg)] backdrop-blur-sm shadow-sm cursor-pointer transition-colors touch-manipulation"
+          className="relative w-full min-h-[44px] p-2 flex items-center justify-center text-[var(--text-main)] hover:text-[var(--primary)] hover:bg-[var(--hover-bg)]/80 cursor-pointer transition-colors touch-manipulation before:content-[''] before:absolute before:inset-y-0 before:-inset-x-[5px]"
         >
-          <Minus size={16} />
+          <Minus size={15} />
         </button>
         <button
           type="button"
           onClick={() => chartRef.current?.timeScale().fitContent()}
           title="Görünümü Sıfırla (Çift dokun)"
           aria-label="Görünümü Sıfırla"
-          className="min-w-[40px] min-h-[40px] max-md:min-w-[44px] max-md:min-h-[44px] p-2 flex items-center justify-center rounded-md border border-[var(--border-strong)] bg-[var(--panel-bg)]/90 text-[var(--text-main)] hover:border-[var(--primary)] hover:bg-[var(--hover-bg)] backdrop-blur-sm shadow-sm cursor-pointer transition-colors touch-manipulation"
+          className="relative w-full min-h-[44px] p-2 flex items-center justify-center rounded-b-lg text-[var(--text-main)] hover:text-[var(--primary)] hover:bg-[var(--hover-bg)]/80 cursor-pointer transition-colors touch-manipulation before:content-[''] before:absolute before:inset-y-0 before:-inset-x-[5px]"
         >
-          <RotateCcw size={15} />
+          <RotateCcw size={14} />
         </button>
       </div>
 

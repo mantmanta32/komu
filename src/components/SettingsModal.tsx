@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { X, Volume2, VolumeX, Trash2, RotateCcw, Save, Database, Download } from 'lucide-react';
 import type {
   ConfirmationStats,
@@ -54,6 +54,13 @@ export function SettingsModal({
   const [confirmClearSignals, setConfirmClearSignals] = useState(false);
   const [confirmResetAll, setConfirmResetAll] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [footerVisible, setFooterVisible] = useState(true);
+  const [footerHeightPx, setFooterHeightPx] = useState(124);
+
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const topSentinelRef = useRef<HTMLDivElement | null>(null);
+  const bottomSentinelRef = useRef<HTMLDivElement | null>(null);
+  const footerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (open) {
@@ -66,6 +73,7 @@ export function SettingsModal({
       });
       setConfirmClearSignals(false);
       setConfirmResetAll(false);
+      setFooterVisible(true);
     }
   }, [open, settings]);
 
@@ -77,6 +85,50 @@ export function SettingsModal({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [open, onClose]);
+
+  useEffect(() => {
+    if (!open) return;
+    const footerEl = footerRef.current;
+    if (!footerEl) return;
+    const updateHeight = () => {
+      const h = Math.ceil(footerEl.getBoundingClientRect().height);
+      if (h > 0) setFooterHeightPx(h);
+    };
+    updateHeight();
+    const ro = new ResizeObserver(updateHeight);
+    ro.observe(footerEl);
+    return () => ro.disconnect();
+  }, [open, confirmResetAll]);
+
+  useEffect(() => {
+    if (!open) return;
+    const root = scrollRef.current;
+    const topEl = topSentinelRef.current;
+    const bottomEl = bottomSentinelRef.current;
+    if (!root || !topEl || !bottomEl || typeof IntersectionObserver === 'undefined') {
+      setFooterVisible(true);
+      return;
+    }
+
+    let topInView = true;
+    let bottomInView = false;
+
+    const io = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.target === topEl) topInView = entry.isIntersecting;
+          if (entry.target === bottomEl) bottomInView = entry.isIntersecting;
+        }
+        const fitsWithoutScroll = root.scrollHeight <= root.clientHeight + 24;
+        setFooterVisible(fitsWithoutScroll || topInView || bottomInView);
+      },
+      { root, threshold: 0.05 }
+    );
+
+    io.observe(topEl);
+    io.observe(bottomEl);
+    return () => io.disconnect();
+  }, [open]);
 
   if (!open) return null;
 
@@ -93,6 +145,8 @@ export function SettingsModal({
     setDraft((prev) => ({ ...prev, activeStrategies: next }));
   };
 
+  const effectiveFooterVisible = footerVisible || confirmResetAll;
+
   return (
     <div
       className="fixed inset-0 z-[2500] flex items-center justify-center p-3 sm:p-5 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))]"
@@ -105,30 +159,31 @@ export function SettingsModal({
         role="dialog"
         aria-modal="true"
         aria-label="Ayarlar ve Optimizasyon"
-        className="flex flex-col w-full max-w-[940px] max-h-[90dvh] rounded-lg border border-[var(--border-strong)] bg-[var(--panel-bg)] shadow-2xl overflow-hidden"
+        className="relative flex flex-col w-full max-w-[940px] max-h-[90dvh] rounded-lg border border-[var(--border-strong)] bg-[var(--panel-bg)] shadow-2xl overflow-hidden"
       >
-        {/* Header */}
-        <div className="flex items-center justify-between px-4 py-3 border-b border-[var(--border)] shrink-0">
-          <div className="flex items-center gap-3">
-            <h2 className="font-display text-[17px] font-bold tracking-wide text-[var(--primary)]">
-              AYARLAR & OPTİMİZASYON
-            </h2>
-            <span className="text-[11px] font-mono-tabular text-[var(--text-secondary)]">
-              {activeCount}/{ALL_STRATEGY_KEYS.length} strateji aktif
-            </span>
-          </div>
+        {/* Single-row Header */}
+        <div className="flex items-center justify-between gap-2 px-3 sm:px-4 py-2 border-b border-[var(--border)] shrink-0">
+          <h2 className="min-w-0 flex-1 font-display text-[15px] sm:text-[17px] font-bold tracking-wide text-[var(--primary)] whitespace-nowrap truncate">
+            AYARLAR &amp; OPTİMİZASYON
+          </h2>
           <button
             type="button"
             onClick={onClose}
-            className="p-2 min-w-[40px] min-h-[40px] max-md:min-w-[44px] max-md:min-h-[44px] flex items-center justify-center rounded text-[var(--text-secondary)] hover:text-[var(--negative)] cursor-pointer transition-colors touch-manipulation"
+            className="p-2 min-w-[40px] min-h-[40px] max-md:min-w-[44px] max-md:min-h-[44px] flex items-center justify-center rounded text-[var(--text-secondary)] hover:text-[var(--negative)] cursor-pointer transition-colors shrink-0 touch-manipulation"
             aria-label="Kapat"
           >
             <X size={18} />
           </button>
         </div>
 
-        {/* Body */}
-        <div className="flex-1 overflow-y-auto p-4 grid grid-cols-1 md:grid-cols-2 gap-5">
+        {/* Dedicated block scroll container with dynamic bottom footer clearance */}
+        <div
+          ref={scrollRef}
+          className="flex-1 min-h-0 overflow-y-auto overscroll-contain touch-pan-y px-4 pt-4"
+          style={{ paddingBottom: `${footerHeightPx + 20}px` }}
+        >
+          <div ref={topSentinelRef} className="h-px w-full" aria-hidden="true" />
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
           {/* Core Params */}
           <section className="space-y-3">
             <div className="flex items-center justify-between pb-1.5 border-b border-[var(--border)]">
@@ -1060,56 +1115,114 @@ export function SettingsModal({
               </table>
             </div>
           </section>
+          </div>
+          <div ref={bottomSentinelRef} className="h-4 w-full" aria-hidden="true" />
         </div>
 
-        {/* Footer */}
-        <div className="flex flex-wrap items-center justify-between gap-2 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] border-t border-[var(--border)] bg-[var(--panel-elevated)] shrink-0">
-          <div>
-            {confirmResetAll ? (
-              <div className="flex items-center gap-2">
-                <span className="text-[11px] text-[var(--negative)]">Tüm ayar ve sinyaller silinecek!</span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onResetAll();
-                    setConfirmResetAll(false);
-                    onClose();
+        {/* Auto-hiding Footer + Stats bar (observed via IntersectionObserver) */}
+        <div
+          ref={footerRef}
+          aria-hidden={!effectiveFooterVisible}
+          className={`absolute inset-x-0 bottom-0 z-10 border-t border-[var(--border-strong)] bg-[var(--panel-elevated)]/95 backdrop-blur-md transition-all duration-200 ease-out ${
+            effectiveFooterVisible
+              ? 'translate-y-0 opacity-100 pointer-events-auto'
+              : 'translate-y-full opacity-0 pointer-events-none'
+          }`}
+        >
+          {/* Stats strip moved above footer actions */}
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-3 sm:px-4 py-1.5 border-b border-[var(--border)] bg-[var(--input-bg)]/70 text-[10px] sm:text-[11px] font-mono-tabular text-[var(--text-secondary)]">
+            <span className="whitespace-nowrap">
+              <strong className="text-[var(--primary)]">
+                {activeCount}/{ALL_STRATEGY_KEYS.length}
+              </strong>{' '}
+              strateji aktif
+            </span>
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+              <span className="whitespace-nowrap">
+                Sinyal:{' '}
+                <strong className="text-[var(--text-main)]">{stats.total}</strong>{' '}
+                <span className="text-[var(--primary)]">({stats.active})</span>
+              </span>
+              <span className="whitespace-nowrap">
+                WR:{' '}
+                <strong className="text-[var(--primary)]">
+                  {stats.winCount + stats.lossCount > 0 ? `%${stats.winRate.toFixed(1)}` : 'N/A'}
+                </strong>
+              </span>
+              <span className="whitespace-nowrap">
+                Exp:{' '}
+                <strong
+                  style={{
+                    color:
+                      stats.expectancyR > 0
+                        ? 'var(--positive)'
+                        : stats.expectancyR < 0
+                          ? 'var(--negative)'
+                          : 'var(--text-main)',
                   }}
-                  className="term-btn term-btn-danger"
                 >
-                  Sıfırla
-                </button>
-                <button type="button" onClick={() => setConfirmResetAll(false)} className="term-btn">
-                  Vazgeç
-                </button>
-              </div>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setConfirmResetAll(true)}
-                className="term-btn term-btn-danger"
-              >
-                <RotateCcw size={12} />
-                AYARLARI SIFIRLA
-              </button>
-            )}
+                  {stats.closed > 0
+                    ? `${stats.expectancyR >= 0 ? '+' : ''}${stats.expectancyR.toFixed(2)}R`
+                    : 'N/A'}
+                </strong>
+              </span>
+            </div>
           </div>
 
-          <div className="flex items-center gap-2">
-            <button type="button" onClick={onClose} className="term-btn">
-              Kapat
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                onSaveSettings(draft);
-                onClose();
-              }}
-              className="term-btn term-btn-success"
-            >
-              <Save size={12} />
-              AYARLARI KAYDET
-            </button>
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 sm:px-4 pt-2.5 pb-[max(0.65rem,env(safe-area-inset-bottom))]">
+            <div>
+              {confirmResetAll ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[11px] text-[var(--negative)]">
+                    Tüm ayar ve sinyaller silinecek!
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onResetAll();
+                      setConfirmResetAll(false);
+                      onClose();
+                    }}
+                    className="term-btn term-btn-danger"
+                  >
+                    Sıfırla
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmResetAll(false)}
+                    className="term-btn"
+                  >
+                    Vazgeç
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmResetAll(true)}
+                  className="term-btn term-btn-danger"
+                >
+                  <RotateCcw size={12} />
+                  AYARLARI SIFIRLA
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button type="button" onClick={onClose} className="term-btn">
+                Kapat
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onSaveSettings(draft);
+                  onClose();
+                }}
+                className="term-btn term-btn-success"
+              >
+                <Save size={12} />
+                AYARLARI KAYDET
+              </button>
+            </div>
           </div>
         </div>
       </div>
