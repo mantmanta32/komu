@@ -121,10 +121,10 @@ export function SignalsDrawer({
           <button
             type="button"
             onClick={onClose}
-            className="p-1 text-[var(--text-secondary)] hover:text-[var(--text-main)] cursor-pointer"
+            className="p-2 min-w-[40px] min-h-[40px] max-md:min-w-[44px] max-md:min-h-[44px] flex items-center justify-center rounded text-[var(--text-secondary)] hover:text-[var(--text-main)] cursor-pointer touch-manipulation"
             aria-label="Paneli kapat"
           >
-            <X size={16} />
+            <X size={18} />
           </button>
         </div>
 
@@ -140,7 +140,7 @@ export function SignalsDrawer({
               key={key}
               type="button"
               onClick={() => setFilter(key)}
-              className={`px-2 py-1 text-[10px] font-semibold rounded border cursor-pointer transition-colors whitespace-nowrap ${
+              className={`px-2.5 py-1.5 min-h-[36px] max-md:min-h-[44px] text-[10px] font-semibold rounded border cursor-pointer transition-colors whitespace-nowrap touch-manipulation ${
                 filter === key
                   ? 'border-[var(--primary)] bg-[var(--primary-soft)] text-[var(--primary)]'
                   : 'border-transparent text-[var(--text-secondary)] hover:text-[var(--text-main)]'
@@ -266,7 +266,7 @@ export function SignalsDrawer({
                             e.stopPropagation();
                             startEdit(s);
                           }}
-                          className={`p-0.5 rounded cursor-pointer transition-colors ${
+                          className={`p-2 min-w-[36px] min-h-[36px] max-md:min-w-[44px] max-md:min-h-[44px] flex items-center justify-center rounded cursor-pointer transition-colors touch-manipulation ${
                             editingId === s.id || s.note || (s.tags && s.tags.length > 0)
                               ? 'text-[var(--primary)]'
                               : 'text-[var(--text-muted)] hover:text-[var(--text-main)]'
@@ -274,7 +274,7 @@ export function SignalsDrawer({
                           title="Not ve etiket ekle/düzenle"
                           aria-label="Not ve etiket ekle"
                         >
-                          <StickyNote size={11} />
+                          <StickyNote size={14} />
                         </button>
                       )}
                       <span className="text-[10px] font-mono-tabular text-[var(--text-muted)]">
@@ -379,7 +379,7 @@ export function SignalsDrawer({
                               key={tag}
                               type="button"
                               onClick={() => toggleDraftTag(tag)}
-                              className={`px-1.5 py-0.5 text-[9px] font-mono-tabular rounded border cursor-pointer transition-colors ${
+                              className={`px-2 py-1 min-h-[30px] max-md:min-h-[38px] text-[9px] max-md:text-[10px] font-mono-tabular rounded border cursor-pointer transition-colors touch-manipulation ${
                                 active
                                   ? 'border-[var(--primary)] bg-[var(--primary-soft)] text-[var(--primary)]'
                                   : 'border-[var(--border)] text-[var(--text-secondary)] hover:text-[var(--text-main)]'
@@ -396,7 +396,7 @@ export function SignalsDrawer({
                               key={tag}
                               type="button"
                               onClick={() => toggleDraftTag(tag)}
-                              className="px-1.5 py-0.5 text-[9px] font-mono-tabular rounded border border-[var(--primary)] bg-[var(--primary-soft)] text-[var(--primary)] cursor-pointer"
+                              className="px-2 py-1 min-h-[30px] max-md:min-h-[38px] text-[9px] max-md:text-[10px] font-mono-tabular rounded border border-[var(--primary)] bg-[var(--primary-soft)] text-[var(--primary)] cursor-pointer touch-manipulation"
                               title="Etiketi kaldır"
                             >
                               #{tag} ×
@@ -420,7 +420,7 @@ export function SignalsDrawer({
                         <button
                           type="button"
                           onClick={addCustomDraftTag}
-                          className="h-6 max-md:h-9 px-2 text-[10px] rounded border border-[var(--border)] text-[var(--text-secondary)] hover:text-[var(--text-main)] cursor-pointer"
+                          className="h-7 max-md:h-11 px-3 text-[10px] rounded border border-[var(--border)] text-[var(--text-secondary)] hover:text-[var(--text-main)] cursor-pointer touch-manipulation"
                         >
                           Ekle
                         </button>
@@ -437,20 +437,20 @@ export function SignalsDrawer({
                         }}
                         placeholder="Not (ör: CPI haberi, likidite süpürmesi)"
                         maxLength={240}
-                        className="w-full h-7 max-md:h-9 px-2 text-[10px] max-md:text-base rounded border border-[var(--border)] bg-[var(--panel-bg)] text-[var(--text-main)] focus:outline-none focus:border-[var(--primary)]"
+                        className="w-full h-7 max-md:h-11 px-2 text-[10px] max-md:text-base rounded border border-[var(--border)] bg-[var(--panel-bg)] text-[var(--text-main)] focus:outline-none focus:border-[var(--primary)]"
                       />
                       <div className="flex justify-end gap-1.5">
                         <button
                           type="button"
                           onClick={() => setEditingId(null)}
-                          className="px-2 py-0.5 text-[10px] rounded border border-[var(--border)] text-[var(--text-secondary)] hover:text-[var(--text-main)] cursor-pointer"
+                          className="px-3 py-1.5 min-h-[34px] max-md:min-h-[44px] text-[10px] rounded border border-[var(--border)] text-[var(--text-secondary)] hover:text-[var(--text-main)] cursor-pointer touch-manipulation"
                         >
                           İptal
                         </button>
                         <button
                           type="button"
                           onClick={() => saveEdit(s.id)}
-                          className="px-2 py-0.5 text-[10px] font-semibold rounded border border-[var(--primary)] bg-[var(--primary-soft)] text-[var(--primary)] hover:bg-[var(--primary)] hover:text-white cursor-pointer"
+                          className="px-3 py-1.5 min-h-[34px] max-md:min-h-[44px] text-[10px] font-semibold rounded border border-[var(--primary)] bg-[var(--primary-soft)] text-[var(--primary)] hover:bg-[var(--primary)] hover:text-white cursor-pointer touch-manipulation"
                         >
                           Kaydet
                         </button>
@@ -470,10 +470,10 @@ export function SignalsDrawer({
                             e.stopPropagation();
                             onManualMark(s.id, 'tp');
                           }}
-                          className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-[var(--positive)] text-[var(--positive)] hover:bg-[var(--positive)] hover:text-white cursor-pointer"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 min-h-[32px] max-md:min-h-[44px] rounded border border-[var(--positive)] text-[var(--positive)] hover:bg-[var(--positive)] hover:text-white cursor-pointer touch-manipulation"
                           title="TP olarak kapat"
                         >
-                          <CheckCircle2 size={10} /> TP
+                          <CheckCircle2 size={11} /> TP
                         </button>
                         <button
                           type="button"
@@ -481,10 +481,10 @@ export function SignalsDrawer({
                             e.stopPropagation();
                             onManualMark(s.id, 'sl');
                           }}
-                          className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-[var(--negative)] text-[var(--negative)] hover:bg-[var(--negative)] hover:text-white cursor-pointer"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 min-h-[32px] max-md:min-h-[44px] rounded border border-[var(--negative)] text-[var(--negative)] hover:bg-[var(--negative)] hover:text-white cursor-pointer touch-manipulation"
                           title="SL olarak kapat"
                         >
-                          <XCircle size={10} /> SL
+                          <XCircle size={11} /> SL
                         </button>
                         <button
                           type="button"
@@ -492,10 +492,10 @@ export function SignalsDrawer({
                             e.stopPropagation();
                             onManualMark(s.id, 'closed');
                           }}
-                          className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-[var(--border-strong)] text-[var(--text-secondary)] hover:text-[var(--text-main)] cursor-pointer"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 min-h-[32px] max-md:min-h-[44px] rounded border border-[var(--border-strong)] text-[var(--text-secondary)] hover:text-[var(--text-main)] cursor-pointer touch-manipulation"
                           title="Anlık fiyattan kapat"
                         >
-                          <Square size={9} /> Kapat
+                          <Square size={10} /> Kapat
                         </button>
                       </div>
                     ) : (

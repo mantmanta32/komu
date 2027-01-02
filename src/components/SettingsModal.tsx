@@ -120,7 +120,7 @@ export function SettingsModal({
           <button
             type="button"
             onClick={onClose}
-            className="p-1 text-[var(--text-secondary)] hover:text-[var(--negative)] cursor-pointer transition-colors"
+            className="p-2 min-w-[40px] min-h-[40px] max-md:min-w-[44px] max-md:min-h-[44px] flex items-center justify-center rounded text-[var(--text-secondary)] hover:text-[var(--negative)] cursor-pointer transition-colors touch-manipulation"
             aria-label="Kapat"
           >
             <X size={18} />

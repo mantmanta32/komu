@@ -18,7 +18,7 @@ export function NotificationStack({ toasts, onDismiss }: NotificationStackProps)
 
   return (
     <div
-      className="fixed bottom-[calc(0.75rem+env(safe-area-inset-bottom))] left-[calc(0.75rem+env(safe-area-inset-left))] z-[2600] flex flex-col gap-2 w-[285px] max-w-[calc(100vw-24px-env(safe-area-inset-left)-env(safe-area-inset-right))] pointer-events-none"
+      className="fixed bottom-[calc(0.75rem+env(safe-area-inset-bottom))] max-md:bottom-[calc(4.25rem+env(safe-area-inset-bottom))] left-[calc(0.75rem+env(safe-area-inset-left))] z-[2600] flex flex-col gap-2 w-[285px] max-w-[calc(100vw-24px-env(safe-area-inset-left)-env(safe-area-inset-right))] pointer-events-none"
       aria-live="polite"
     >
       {toasts.slice(0, 3).map((t) => {
@@ -50,10 +50,10 @@ export function NotificationStack({ toasts, onDismiss }: NotificationStackProps)
               <button
                 type="button"
                 onClick={() => onDismiss(t.id)}
-                className="text-[var(--text-muted)] hover:text-[var(--text-main)] cursor-pointer p-0.5 shrink-0"
+                className="p-2 -mr-1 -mt-1 min-w-[36px] min-h-[36px] max-md:min-w-[44px] max-md:min-h-[44px] flex items-center justify-center rounded text-[var(--text-muted)] hover:text-[var(--text-main)] cursor-pointer shrink-0 touch-manipulation"
                 aria-label="Bildirimi kapat"
               >
-                <X size={13} />
+                <X size={15} />
               </button>
             </div>
           </div>

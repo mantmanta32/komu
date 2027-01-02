@@ -1,5 +1,23 @@
 export type SoundType = 'buy' | 'sell' | 'tp' | 'sl' | 'combat';
 
+const HAPTIC_PATTERNS: Record<SoundType, number | number[]> = {
+  buy: [12, 35, 18],
+  sell: [18, 40, 12],
+  tp: [15, 45, 25, 45, 40],
+  sl: [60, 50, 80],
+  combat: [45, 35, 45, 35, 75],
+};
+
+export function triggerHaptic(pattern: number | number[] = 8): void {
+  try {
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      navigator.vibrate(pattern);
+    }
+  } catch {
+    // Ignore on browsers that block vibration without gesture or lack support
+  }
+}
+
 class AudioEngine {
   private ctx: AudioContext | null = null;
   private enabled = true;
@@ -34,6 +52,8 @@ class AudioEngine {
   }
 
   public play(type: SoundType): void {
+    // Haptic feedback fires even when audio is muted so mobile alerts remain noticeable
+    triggerHaptic(HAPTIC_PATTERNS[type]);
     if (!this.enabled) return;
     try {
       const ctx = this.getContext();

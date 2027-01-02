@@ -9,6 +9,7 @@ import {
   Moon,
   Flame,
   Trash2,
+  Terminal,
 } from 'lucide-react';
 import {
   COMMON_SYMBOLS,
@@ -30,6 +31,8 @@ import { SignalsDrawer } from './components/SignalsDrawer';
 import { NotificationStack } from './components/NotificationStack';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { CommandBottomSheet } from './components/CommandBottomSheet';
+import { MobileBottomNav } from './components/MobileBottomNav';
 
 const THEME_STORAGE_KEY = 'utc_theme';
 const THEME_META_COLORS: Record<ThemeMode, string> = {
@@ -57,6 +60,7 @@ export default function App() {
   });
 
   const [headerExpanded, setHeaderExpanded] = useState(false);
+  const [mobileCommandOpen, setMobileCommandOpen] = useState(false);
   const [showChart, setShowChart] = useState(true);
   const [showHeatmap, setShowHeatmap] = useState(true);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -269,15 +273,24 @@ export default function App() {
   return (
     <div className="flex flex-col h-dvh w-full overflow-hidden overscroll-contain bg-[var(--bg)] text-[var(--text-main)]">
       {/* 1. SUPER TOP TICKER BAR */}
-      <div className="fixed top-0 left-0 right-0 z-[1100] pt-[env(safe-area-inset-top)] h-[calc(var(--ticker-height)+env(safe-area-inset-top))] flex items-center justify-center gap-4 px-3 pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] border-b border-[var(--border)] bg-[var(--panel-bg)] text-[11px] font-mono-tabular font-semibold">
-        <span className="text-[var(--primary)] truncate max-w-[60vw]">
-          {snapshot.connectionStatus === 'online'
-            ? `${snapshot.currentSymbol} · ${snapshot.feedSource}`
-            : snapshot.connectionMessage}
-        </span>
+      <div className="fixed top-0 left-0 right-0 z-[1100] pt-[env(safe-area-inset-top)] h-[calc(var(--ticker-height)+env(safe-area-inset-top))] flex items-center justify-center gap-2.5 sm:gap-4 px-3 pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] border-b border-[var(--border)] bg-[var(--panel-bg)] text-[12px] font-mono-tabular font-semibold">
+        {snapshot.connectionStatus === 'online' ? (
+          <span className="inline-flex items-center gap-1.5 min-w-0">
+            <span className="text-[var(--primary)] shrink-0 whitespace-nowrap">
+              {snapshot.currentSymbol}
+            </span>
+            <span className="hidden sm:inline text-[11px] text-[var(--text-secondary)] truncate">
+              · {snapshot.feedSource}
+            </span>
+          </span>
+        ) : (
+          <span className="text-[var(--primary)] text-[11px] truncate min-w-0">
+            {snapshot.connectionMessage}
+          </span>
+        )}
         <span
           ref={tickerPriceRef}
-          className={`text-[12px] font-bold ${marketData.price > 0 ? '' : 'hidden'}`}
+          className={`text-[12px] font-bold shrink-0 whitespace-nowrap ${marketData.price > 0 ? '' : 'hidden'}`}
           style={{ color: tickColor }}
         >
           {marketData.price > 0 ? formatPrice(marketData.price) : ''}
@@ -309,16 +322,20 @@ export default function App() {
       </div>
 
       {/* Main Content Container below fixed ticker */}
-      <div className="mobile-scroll-shell flex flex-col flex-1 min-h-0 mt-[calc(var(--ticker-height)+env(safe-area-inset-top))] pt-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))] pl-[max(0.375rem,env(safe-area-inset-left))] pr-[max(0.375rem,env(safe-area-inset-right))] gap-1.5 max-md:overflow-y-auto max-md:overscroll-contain">
+      <div className="mobile-scroll-shell flex flex-col flex-1 min-h-0 mt-[calc(var(--ticker-height)+env(safe-area-inset-top))] pt-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))] max-md:pb-[calc(62px+env(safe-area-inset-bottom))] pl-[max(0.375rem,env(safe-area-inset-left))] pr-[max(0.375rem,env(safe-area-inset-right))] gap-1.5 max-md:overflow-y-auto max-md:overscroll-contain">
         {/* 2. HEADER & COLLAPSIBLE COMMAND BAR */}
         <header className="shrink-0 rounded-md border border-[var(--border)] bg-[var(--panel-bg)] overflow-hidden">
           <div
             onClick={(e) => {
               if ((e.target as HTMLElement).closest('.header-actions')) return;
-              setHeaderExpanded((v) => !v);
+              if (window.matchMedia('(max-width: 767px)').matches) {
+                setMobileCommandOpen(true);
+              } else {
+                setHeaderExpanded((v) => !v);
+              }
             }}
             title="KOMUTA panelini aç / kapat"
-            className="flex items-center justify-between gap-3 px-3 min-h-[var(--header-min-height)] cursor-pointer select-none max-md:flex-col max-md:py-2 max-md:gap-2"
+            className="flex items-center justify-between gap-2 sm:gap-3 px-3 py-1 min-h-[var(--header-min-height)] cursor-pointer select-none"
           >
             {/* Left: Fixed live symbol price readout */}
             <div className="flex items-baseline gap-2.5 min-w-0 overflow-hidden">
@@ -350,20 +367,20 @@ export default function App() {
               </span>
             </div>
 
-            {/* Right: Preserved single-line command controls */}
-            <div className="header-actions flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
+            {/* Right: Desktop full controls */}
+            <div className="header-actions hidden md:flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
               <button
                 type="button"
                 onClick={() => setSettingsOpen(true)}
-                className="term-btn py-1 px-2.5 text-[10px]"
+                className="term-btn term-btn-lg px-2.5 text-[10px]"
               >
-                <SlidersHorizontal size={11} />
+                <SlidersHorizontal size={12} />
                 AYARLAR
               </button>
               <button
                 type="button"
                 onClick={() => setSignalsOpen(true)}
-                className={`term-btn py-1 px-2.5 text-[10px] ${
+                className={`term-btn term-btn-lg px-2.5 text-[10px] ${
                   stats.active > 0 || snapshot.pendingSignals.length > 0 ? 'term-btn-active' : ''
                 }`}
               >
@@ -373,7 +390,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setHeaderExpanded((v) => !v)}
-                className={`term-btn py-1 px-2.5 text-[10px] ${
+                className={`term-btn term-btn-lg px-2.5 text-[10px] ${
                   headerExpanded ? 'term-btn-active' : ''
                 }`}
               >
@@ -382,7 +399,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setShowChart((v) => !v)}
-                className={`term-btn py-1 px-2.5 text-[10px] ${
+                className={`term-btn term-btn-lg px-2.5 text-[10px] ${
                   showChart ? 'term-btn-active' : ''
                 }`}
               >
@@ -391,13 +408,43 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setShowHeatmap((v) => !v)}
-                className={`term-btn py-1 px-2.5 text-[10px] ${
+                className={`term-btn term-btn-lg px-2.5 text-[10px] ${
                   showHeatmap ? 'term-btn-active' : ''
                 }`}
               >
                 ISI HARİTASI
               </button>
               <PWAInstallButton />
+            </div>
+
+            {/* Right: Mobile ultra-compact command controls */}
+            <div className="header-actions flex md:hidden items-center gap-1.5 shrink-0">
+              <PWAInstallButton />
+              <button
+                type="button"
+                onClick={() => setMobileCommandOpen(true)}
+                className={`term-btn px-2.5 text-[10px] ${
+                  mobileCommandOpen ? 'term-btn-active' : ''
+                }`}
+                aria-label="Komuta alt panelini aç"
+              >
+                <span
+                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                    snapshot.connectionStatus === 'online' ? 'anim-live-dot' : ''
+                  }`}
+                  style={{
+                    backgroundColor:
+                      snapshot.connectionStatus === 'online'
+                        ? 'var(--positive)'
+                        : snapshot.connectionStatus === 'connecting' ||
+                            snapshot.connectionStatus === 'reconnecting'
+                          ? 'var(--neutral)'
+                          : 'var(--negative)',
+                  }}
+                />
+                <Terminal size={12} />
+                KOMUTA
+              </button>
             </div>
           </div>
 
@@ -418,9 +465,9 @@ export default function App() {
             </div>
           )}
 
-          {/* Collapsible Command Drawer */}
+          {/* Collapsible Command Drawer (Desktop only; mobile uses CommandBottomSheet) */}
           {headerExpanded && (
-            <div className="px-3 pb-3 pt-2 border-t border-[var(--border)] space-y-2.5">
+            <div className="hidden md:block px-3 pb-3 pt-2 border-t border-[var(--border)] space-y-2.5">
               {/* Row 1: Symbol, Timeframe, Connection, Theme, Sound, Start/Stop, Clear Markers */}
               <div className="flex flex-wrap items-center gap-2">
                 <select
@@ -444,7 +491,7 @@ export default function App() {
                     placeholder="Özel coin (ör. XRP)"
                     className="term-input w-[168px]"
                   />
-                  <button type="submit" className="term-btn py-1 px-2 text-[10px] max-md:min-h-[36px]">
+                  <button type="submit" className="term-btn px-3 text-[10px]">
                     Git
                   </button>
                 </form>
@@ -494,19 +541,20 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => engineRef.current?.setSoundEnabled(!snapshot.settings.soundEnabled)}
-                  className="term-btn py-1 px-2 text-[10px]"
+                  className="term-btn p-2 min-w-[40px] max-md:min-w-[44px] text-[10px]"
                   title={snapshot.settings.soundEnabled ? 'Sesi kapat' : 'Sesi aç'}
+                  aria-label={snapshot.settings.soundEnabled ? 'Sesi kapat' : 'Sesi aç'}
                 >
-                  {snapshot.settings.soundEnabled ? <Volume2 size={12} /> : <VolumeX size={12} />}
+                  {snapshot.settings.soundEnabled ? <Volume2 size={14} /> : <VolumeX size={14} />}
                 </button>
 
                 <button
                   type="button"
                   disabled={snapshot.isRunning}
                   onClick={handleStart}
-                  className="term-btn term-btn-success py-1 px-3 text-[10px]"
+                  className="term-btn term-btn-lg term-btn-success px-3.5 text-[10px]"
                 >
-                  <Play size={11} />
+                  <Play size={12} />
                   SİSTEMİ BAŞLAT
                 </button>
 
@@ -514,16 +562,16 @@ export default function App() {
                   type="button"
                   disabled={!snapshot.isRunning}
                   onClick={handleStop}
-                  className="term-btn term-btn-danger py-1 px-3 text-[10px]"
+                  className="term-btn term-btn-lg term-btn-danger px-3.5 text-[10px]"
                 >
-                  <Square size={10} />
+                  <Square size={11} />
                   DURDUR
                 </button>
 
                 <button
                   type="button"
                   onClick={handleClearChartMarkers}
-                  className="term-btn py-1 px-2.5 text-[10px]"
+                  className="term-btn px-2.5 text-[10px]"
                 >
                   <Trash2 size={11} />
                   Grafik Sinyallerini Sil
@@ -693,7 +741,7 @@ export default function App() {
 
         {/* 3. MAIN WORKSPACE — Chart + Order Book Heatmap */}
         <main
-          className={`flex-1 min-h-0 flex flex-col rounded-md border border-[var(--border)] bg-[var(--panel-bg)] overflow-hidden ${
+          className={`workspace-main-landscape flex-1 min-h-0 flex flex-col rounded-md border border-[var(--border)] bg-[var(--panel-bg)] overflow-hidden ${
             bothHidden
               ? ''
               : showChart && showHeatmap
@@ -702,48 +750,53 @@ export default function App() {
           }`}
         >
           {!snapshot.isRunning && snapshot.candleCount === 0 && !bothHidden && (
-            <div className="flex items-center justify-between gap-3 px-3 py-2 border-b border-[var(--border)] bg-[var(--panel-elevated)]">
+            <div className="flex items-center justify-between gap-3 px-3 py-2 border-b border-[var(--border)] bg-[var(--panel-elevated)] shrink-0">
               <div className="text-[11px] text-[var(--text-secondary)]">
                 Canlı Binance piyasasına bağlanmak için başlatın — {ALL_STRATEGY_KEYS.length} kantitatif strateji ve emir defteri ısı haritası hazır.
               </div>
               <button
                 type="button"
                 onClick={handleStart}
-                className="term-btn term-btn-success py-1 px-3 text-[10px]"
+                className="term-btn term-btn-lg term-btn-success px-3.5 text-[10px]"
               >
-                <Play size={11} />
+                <Play size={12} />
                 SİSTEMİ BAŞLAT
               </button>
             </div>
           )}
 
-          <LiveChart
-            ref={chartRef}
-            theme={effectiveTheme}
-            symbol={snapshot.currentSymbol}
-            currentPrice={marketData.price}
-            signals={snapshot.signals}
-            focusedSignalId={focusedSignalId}
-            hiddenMarkerIds={hiddenMarkerIds}
-            indicators={indicators}
-            overlays={overlays}
-            onToggleOverlay={(key) =>
-              setOverlays((prev) => ({ ...prev, [key]: !prev[key] }))
-            }
-            lastFlash={snapshot.lastFlash}
-            visible={showChart}
-          />
+          {!bothHidden && (
+            <div className="workspace-split flex-1 min-h-0 flex flex-col overflow-hidden">
+              <LiveChart
+                ref={chartRef}
+                theme={effectiveTheme}
+                symbol={snapshot.currentSymbol}
+                currentPrice={marketData.price}
+                signals={snapshot.signals}
+                focusedSignalId={focusedSignalId}
+                hiddenMarkerIds={hiddenMarkerIds}
+                indicators={indicators}
+                overlays={overlays}
+                onToggleOverlay={(key) =>
+                  setOverlays((prev) => ({ ...prev, [key]: !prev[key] }))
+                }
+                lastFlash={snapshot.lastFlash}
+                delta5s={orderFlow.delta5s}
+                visible={showChart}
+              />
 
-          <OrderBookHeatmap
-            ref={heatmapRef}
-            theme={effectiveTheme}
-            microstructure={microstructure}
-            recentSpoofs={snapshot.recentSpoofs}
-            anomalyReport={snapshot.anomalyReport}
-            visible={showHeatmap}
-            fullHeight={heatmapOnly}
-            currentPrice={marketData.price}
-          />
+              <OrderBookHeatmap
+                ref={heatmapRef}
+                theme={effectiveTheme}
+                microstructure={microstructure}
+                recentSpoofs={snapshot.recentSpoofs}
+                anomalyReport={snapshot.anomalyReport}
+                visible={showHeatmap}
+                fullHeight={heatmapOnly}
+                currentPrice={marketData.price}
+              />
+            </div>
+          )}
 
           {bothHidden && (
             <div className="flex-1 flex flex-col items-center justify-center gap-3 p-6 text-center text-[var(--text-secondary)]">
@@ -754,14 +807,14 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setShowChart(true)}
-                  className="term-btn term-btn-active"
+                  className="term-btn term-btn-lg term-btn-active"
                 >
                   GRAFİK AÇ
                 </button>
                 <button
                   type="button"
                   onClick={() => setShowHeatmap(true)}
-                  className="term-btn term-btn-active"
+                  className="term-btn term-btn-lg term-btn-active"
                 >
                   ISI HARİTASI AÇ
                 </button>
@@ -829,6 +882,66 @@ export default function App() {
       />
 
       <OfflineIndicator />
+
+      {/* Mobile Command Bottom Sheet (snap half/full, 4 tabs) */}
+      <CommandBottomSheet
+        open={mobileCommandOpen}
+        onClose={() => setMobileCommandOpen(false)}
+        snapshot={snapshot}
+        effectiveTheme={effectiveTheme}
+        symbolList={symbolList}
+        customSymbolInput={customSymbolInput}
+        onCustomSymbolInputChange={setCustomSymbolInput}
+        onCustomSymbolSubmit={handleCustomSymbolSubmit}
+        onChangeSymbol={(s) => void engineRef.current?.changeSymbol(s)}
+        onChangeTimeframe={(tf) => void engineRef.current?.changeTimeframe(tf)}
+        onToggleTheme={handleToggleTheme}
+        onToggleSound={() => engineRef.current?.setSoundEnabled(!snapshot.settings.soundEnabled)}
+        onStart={handleStart}
+        onStop={handleStop}
+        onClearChartMarkers={handleClearChartMarkers}
+        tickColor={tickColor}
+      />
+
+      {/* Mobile Fixed Bottom Navigation */}
+      <MobileBottomNav
+        showChart={showChart}
+        showHeatmap={showHeatmap}
+        commandOpen={mobileCommandOpen}
+        signalsOpen={signalsOpen}
+        settingsOpen={settingsOpen}
+        signalBadgeCount={stats.active + snapshot.pendingSignals.length}
+        isRunning={snapshot.isRunning}
+        onSelectChart={() => {
+          const hadOverlay = mobileCommandOpen || signalsOpen || settingsOpen;
+          setMobileCommandOpen(false);
+          setSignalsOpen(false);
+          setSettingsOpen(false);
+          setShowChart((v) => (hadOverlay ? true : showHeatmap ? !v : true));
+        }}
+        onSelectHeatmap={() => {
+          const hadOverlay = mobileCommandOpen || signalsOpen || settingsOpen;
+          setMobileCommandOpen(false);
+          setSignalsOpen(false);
+          setSettingsOpen(false);
+          setShowHeatmap((v) => (hadOverlay ? true : showChart ? !v : true));
+        }}
+        onSelectCommand={() => {
+          setSignalsOpen(false);
+          setSettingsOpen(false);
+          setMobileCommandOpen((v) => !v);
+        }}
+        onSelectSignals={() => {
+          setMobileCommandOpen(false);
+          setSettingsOpen(false);
+          setSignalsOpen(true);
+        }}
+        onSelectSettings={() => {
+          setMobileCommandOpen(false);
+          setSignalsOpen(false);
+          setSettingsOpen(true);
+        }}
+      />
     </div>
   );
 }

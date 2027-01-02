@@ -1,4 +1,5 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
+import { X } from 'lucide-react';
 import type {
   HeatmapSnapshot,
   MarketAnomalyReport,
@@ -8,6 +9,33 @@ import type {
   ThemeMode,
 } from '../types/trading';
 import { formatCompactNumber, formatOrderQty, formatPrice, getDecimalPlaces } from '../lib/formatters';
+import { triggerHaptic } from '../lib/audioEngine';
+
+interface InspectedOrderLevel {
+  side: 'bid' | 'ask';
+  price: number;
+  qty: number;
+  cumulative: number;
+  notionalUsd: number;
+  distancePct: number;
+  isWall: boolean;
+}
+
+interface DepthHitBox extends InspectedOrderLevel {
+  xLeft: number;
+  xRight: number;
+  yTop: number;
+  yBottom: number;
+}
+
+interface HeatmapBounds {
+  ox: number;
+  oy: number;
+  w: number;
+  h: number;
+  minP: number;
+  maxP: number;
+}
 
 export interface OrderBookHeatmapHandle {
   render: (book: OrderBook, ms: OrderBookMicrostructure | null, history: HeatmapSnapshot[]) => void;
@@ -49,8 +77,31 @@ export const OrderBookHeatmap = forwardRef<OrderBookHeatmapHandle, OrderBookHeat
       history: [],
     });
     const [mode, setMode] = useState<'hybrid' | 'depth'>('hybrid');
+    const [selectedLevel, setSelectedLevel] = useState<InspectedOrderLevel | null>(null);
+    const depthHitBoxesRef = useRef<DepthHitBox[]>([]);
+    const heatmapBoundsRef = useRef<HeatmapBounds | null>(null);
+    const longPressTimerRef = useRef<number | null>(null);
+    const pointerStartRef = useRef<{ x: number; y: number; triggered: boolean } | null>(null);
+
+    useEffect(() => {
+      if (!selectedLevel) return;
+      const onKeyDown = (e: KeyboardEvent) => {
+        if (e.key === 'Escape') setSelectedLevel(null);
+      };
+      window.addEventListener('keydown', onKeyDown);
+      return () => window.removeEventListener('keydown', onKeyDown);
+    }, [selectedLevel]);
+
+    const clearLongPress = () => {
+      if (longPressTimerRef.current !== null) {
+        window.clearTimeout(longPressTimerRef.current);
+        longPressTimerRef.current = null;
+      }
+    };
 
     const drawCanvas = () => {
+      depthHitBoxesRef.current = [];
+      heatmapBoundsRef.current = null;
       const canvas = canvasRef.current;
       if (!canvas) return;
       const rect = canvas.getBoundingClientRect();
@@ -95,141 +146,113 @@ export const OrderBookHeatmap = forwardRef<OrderBookHeatmapHandle, OrderBookHeat
       const refPrice = currentPrice || ms?.midPrice || book.bids[0][0];
       const dec = getDecimalPlaces(refPrice);
 
-      if (mode === 'hybrid' && width >= 460 && history.length >= 2) {
-        // Left 62%: Time-Series Liquidity Heatmap | Right 38%: Live Order Book Depth Bars
-        const splitX = Math.floor(width * 0.62);
+      if (mode === 'hybrid' && history.length >= 2) {
+        if (width >= 460) {
+          // Desktop / wide pane: Left 62% Time-Series Liquidity Heatmap | Right 38% Live Depth Bars
+          const splitX = Math.floor(width * 0.62);
+          drawHeatmapBand(
+            ctx,
+            0,
+            0,
+            splitX,
+            height,
+            110,
+            book,
+            ms,
+            history,
+            refPrice,
+            dec,
+            posR,
+            posG,
+            posB,
+            negR,
+            negG,
+            negB,
+            textSec,
+            primaryHex
+          );
 
-        // Focus vertical window around nearest 50 levels + recent snapshots so deep 500-level tails don't flatten price action
-        const recentHist = history.slice(-110);
-        const bidFocusIdx = Math.min(49, book.bids.length - 1);
-        const askFocusIdx = Math.min(49, book.asks.length - 1);
-        const curBidMin = book.bids[bidFocusIdx][0];
-        const curAskMax = book.asks[askFocusIdx][0];
-        const bookSpan = Math.max(curAskMax - curBidMin, refPrice * 0.00025);
-        const midVals = recentHist.map((s) => s.midPrice).filter(Number.isFinite);
-        const histMin = midVals.length ? Math.min(...midVals) : refPrice;
-        const histMax = midVals.length ? Math.max(...midVals) : refPrice;
-
-        // Clamp vertical span so a single old spike doesn't crush the live book into a thin line
-        const maxAllowedHalfSpan = Math.max(bookSpan * 1.8, (histMax - histMin) * 0.55);
-        let minP = Math.max(refPrice - maxAllowedHalfSpan, Math.min(curBidMin, histMin));
-        let maxP = Math.min(refPrice + maxAllowedHalfSpan, Math.max(curAskMax, histMax));
-        if (!Number.isFinite(minP) || !Number.isFinite(maxP) || maxP <= minP) {
-          minP = curBidMin;
-          maxP = curAskMax;
-        }
-        const pad = (maxP - minP) * 0.06;
-        minP -= pad;
-        maxP += pad;
-        const pSpan = maxP - minP;
-
-        const priceToY = (p: number) => height - ((p - minP) / pSpan) * height;
-        const colW = Math.max(2, splitX / Math.max(1, recentHist.length));
-
-        let globalMaxQty = 1e-9;
-        for (const snap of recentHist) {
-          for (const [, q] of snap.bids) if (q > globalMaxQty) globalMaxQty = q;
-          for (const [, q] of snap.asks) if (q > globalMaxQty) globalMaxQty = q;
-        }
-
-        const cellH = Math.max(4, height / 24);
-        recentHist.forEach((snap, idx) => {
-          const x = idx * colW;
-          for (const [p, q] of snap.asks) {
-            if (p < minP || p > maxP) continue;
-            const intensity = Math.min(1, Math.pow(q / globalMaxQty, 0.45));
-            const y = priceToY(p) - cellH / 2;
-            ctx.fillStyle = `rgba(${negR}, ${negG}, ${negB}, ${0.12 + intensity * 0.72})`;
-            ctx.fillRect(x, y, colW + 0.6, cellH);
-          }
-          for (const [p, q] of snap.bids) {
-            if (p < minP || p > maxP) continue;
-            const intensity = Math.min(1, Math.pow(q / globalMaxQty, 0.45));
-            const y = priceToY(p) - cellH / 2;
-            ctx.fillStyle = `rgba(${posR}, ${posG}, ${posB}, ${0.12 + intensity * 0.72})`;
-            ctx.fillRect(x, y, colW + 0.6, cellH);
-          }
-        });
-
-        // Subtle mid-price trail curve over heatmap so heat bands stay dominant
-        ctx.beginPath();
-        ctx.strokeStyle = primaryHex;
-        ctx.globalAlpha = 0.78;
-        ctx.lineWidth = 1.15;
-        recentHist.forEach((snap, idx) => {
-          const x = idx * colW + colW / 2;
-          const y = Math.max(2, Math.min(height - 2, priceToY(snap.midPrice)));
-          if (idx === 0) ctx.moveTo(x, y);
-          else ctx.lineTo(x, y);
-        });
-        ctx.stroke();
-        ctx.globalAlpha = 1;
-
-        // Highlight detected institutional walls inside visible heatmap band
-        if (ms && ms.walls.length > 0) {
-          ctx.save();
-          ctx.setLineDash([3, 3]);
+          // Vertical divider line
+          ctx.strokeStyle = borderCol;
           ctx.lineWidth = 1;
-          ctx.font = '9px "JetBrains Mono", monospace';
-          ctx.textAlign = 'right';
-          for (const wl of ms.walls.slice(0, 8)) {
-            if (wl.price < minP || wl.price > maxP) continue;
-            const y = priceToY(wl.price);
-            ctx.strokeStyle = 'rgba(251, 191, 36, 0.55)';
-            ctx.beginPath();
-            ctx.moveTo(0, y);
-            ctx.lineTo(splitX, y);
-            ctx.stroke();
-            ctx.fillStyle = '#fbbf24';
-            ctx.fillText(
-              `★ $${formatCompactNumber(wl.notionalUsd)} (${Math.abs(wl.distancePct).toFixed(2)}%)`,
-              splitX - 6,
-              Math.max(10, Math.min(height - 4, y - 3))
-            );
-          }
-          ctx.restore();
+          ctx.beginPath();
+          ctx.moveTo(splitX + 0.5, 0);
+          ctx.lineTo(splitX + 0.5, height);
+          ctx.stroke();
+
+          thisDrawDepthBars(
+            ctx,
+            splitX + 2,
+            0,
+            width - splitX - 2,
+            height,
+            book,
+            ms,
+            dec,
+            posR,
+            posG,
+            posB,
+            negR,
+            negG,
+            negB,
+            textMain,
+            textSec,
+            borderCol
+          );
+        } else {
+          // Mobile / narrow pane (<460px): Top 56% real horizontal Liquidity Heatmap band | Bottom 44% compact Depth Bars
+          const splitY = Math.floor(height * 0.56);
+          const snapLimit = Math.max(24, Math.min(56, Math.floor(width / 6)));
+          drawHeatmapBand(
+            ctx,
+            0,
+            0,
+            width,
+            splitY,
+            snapLimit,
+            book,
+            ms,
+            history,
+            refPrice,
+            dec,
+            posR,
+            posG,
+            posB,
+            negR,
+            negG,
+            negB,
+            textSec,
+            primaryHex
+          );
+
+          // Horizontal divider line
+          ctx.strokeStyle = borderCol;
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(0, splitY + 0.5);
+          ctx.lineTo(width, splitY + 0.5);
+          ctx.stroke();
+
+          thisDrawDepthBars(
+            ctx,
+            0,
+            splitY + 1,
+            width,
+            Math.max(40, height - splitY - 1),
+            book,
+            ms,
+            dec,
+            posR,
+            posG,
+            posB,
+            negR,
+            negG,
+            negB,
+            textMain,
+            textSec,
+            borderCol
+          );
         }
-
-        // Left-edge price labels on heatmap
-        ctx.fillStyle = textSec;
-        ctx.font = '10px "JetBrains Mono", monospace';
-        ctx.textAlign = 'left';
-        const labelCount = Math.min(5, Math.max(3, Math.floor(height / 38)));
-        for (let i = 0; i < labelCount; i++) {
-          const frac = i / Math.max(1, labelCount - 1);
-          const p = maxP - frac * pSpan;
-          const y = Math.min(height - 6, Math.max(12, frac * height + 3));
-          ctx.fillText(p.toFixed(dec), 6, y);
-        }
-
-        // Divider line
-        ctx.strokeStyle = borderCol;
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.moveTo(splitX + 0.5, 0);
-        ctx.lineTo(splitX + 0.5, height);
-        ctx.stroke();
-
-        // Right section: Live depth horizontal bars + cumulative shading + whale wall highlight
-        thisDrawDepthBars(
-          ctx,
-          splitX + 2,
-          0,
-          width - splitX - 2,
-          height,
-          book,
-          ms,
-          dec,
-          posR,
-          posG,
-          posB,
-          negR,
-          negG,
-          negB,
-          textMain,
-          textSec,
-          borderCol
-        );
       } else {
         // Full-width classic horizontal depth bars (preserved from original + cumulative overlay + wall callouts)
         thisDrawDepthBars(
@@ -251,6 +274,151 @@ export const OrderBookHeatmap = forwardRef<OrderBookHeatmapHandle, OrderBookHeat
           textSec,
           borderCol
         );
+
+        if (mode === 'hybrid' && history.length < 2) {
+          ctx.fillStyle = textSec;
+          ctx.font = '10px "JetBrains Mono", monospace';
+          ctx.textAlign = 'right';
+          ctx.textBaseline = 'top';
+          ctx.fillText('Isı geçmişi toplanıyor…', width - 8, 6);
+          ctx.textBaseline = 'alphabetic';
+        }
+      }
+    };
+
+    const drawHeatmapBand = (
+      ctx: CanvasRenderingContext2D,
+      ox: number,
+      oy: number,
+      w: number,
+      h: number,
+      snapCount: number,
+      book: OrderBook,
+      ms: OrderBookMicrostructure | null,
+      history: HeatmapSnapshot[],
+      refPrice: number,
+      dec: number,
+      posR: number,
+      posG: number,
+      posB: number,
+      negR: number,
+      negG: number,
+      negB: number,
+      textSec: string,
+      primaryHex: string
+    ) => {
+      // Focus vertical window around nearest 50 levels + recent snapshots so deep 500-level tails don't flatten price action
+      const recentHist = history.slice(-snapCount);
+      const bidFocusIdx = Math.min(49, book.bids.length - 1);
+      const askFocusIdx = Math.min(49, book.asks.length - 1);
+      const curBidMin = book.bids[bidFocusIdx][0];
+      const curAskMax = book.asks[askFocusIdx][0];
+      const bookSpan = Math.max(curAskMax - curBidMin, refPrice * 0.00025);
+      const midVals = recentHist.map((s) => s.midPrice).filter(Number.isFinite);
+      const histMin = midVals.length ? Math.min(...midVals) : refPrice;
+      const histMax = midVals.length ? Math.max(...midVals) : refPrice;
+
+      // Clamp vertical span so a single old spike doesn't crush the live book into a thin line
+      const maxAllowedHalfSpan = Math.max(bookSpan * 1.8, (histMax - histMin) * 0.55);
+      let minP = Math.max(refPrice - maxAllowedHalfSpan, Math.min(curBidMin, histMin));
+      let maxP = Math.min(refPrice + maxAllowedHalfSpan, Math.max(curAskMax, histMax));
+      if (!Number.isFinite(minP) || !Number.isFinite(maxP) || maxP <= minP) {
+        minP = curBidMin;
+        maxP = curAskMax;
+      }
+      const pad = (maxP - minP) * 0.06;
+      minP -= pad;
+      maxP += pad;
+      const pSpan = maxP - minP;
+      heatmapBoundsRef.current = { ox, oy, w, h, minP, maxP };
+
+      const priceToY = (p: number) => oy + h - ((p - minP) / pSpan) * h;
+      const colW = Math.max(2, w / Math.max(1, recentHist.length));
+
+      let globalMaxQty = 1e-9;
+      for (const snap of recentHist) {
+        for (const [, q] of snap.bids) if (q > globalMaxQty) globalMaxQty = q;
+        for (const [, q] of snap.asks) if (q > globalMaxQty) globalMaxQty = q;
+      }
+
+      const cellH = Math.max(3, h / (h < 120 ? 18 : 24));
+      recentHist.forEach((snap, idx) => {
+        const x = ox + idx * colW;
+        for (const [p, q] of snap.asks) {
+          if (p < minP || p > maxP) continue;
+          const intensity = Math.min(1, Math.pow(q / globalMaxQty, 0.45));
+          const y = priceToY(p) - cellH / 2;
+          ctx.fillStyle = `rgba(${negR}, ${negG}, ${negB}, ${0.14 + intensity * 0.72})`;
+          ctx.fillRect(x, y, colW + 0.6, cellH);
+        }
+        for (const [p, q] of snap.bids) {
+          if (p < minP || p > maxP) continue;
+          const intensity = Math.min(1, Math.pow(q / globalMaxQty, 0.45));
+          const y = priceToY(p) - cellH / 2;
+          ctx.fillStyle = `rgba(${posR}, ${posG}, ${posB}, ${0.14 + intensity * 0.72})`;
+          ctx.fillRect(x, y, colW + 0.6, cellH);
+        }
+      });
+
+      // Subtle mid-price trail curve over heatmap so heat bands stay dominant
+      ctx.beginPath();
+      ctx.strokeStyle = primaryHex;
+      ctx.globalAlpha = 0.82;
+      ctx.lineWidth = 1.2;
+      recentHist.forEach((snap, idx) => {
+        const x = ox + idx * colW + colW / 2;
+        const y = Math.max(oy + 2, Math.min(oy + h - 2, priceToY(snap.midPrice)));
+        if (idx === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      });
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+
+      // Highlight detected institutional walls inside visible heatmap band
+      if (ms && ms.walls.length > 0) {
+        ctx.save();
+        ctx.setLineDash([3, 3]);
+        ctx.lineWidth = 1;
+        ctx.font = '9px "JetBrains Mono", monospace';
+        ctx.textAlign = 'right';
+        for (const wl of ms.walls.slice(0, w < 460 ? 4 : 8)) {
+          if (wl.price < minP || wl.price > maxP) continue;
+          const y = priceToY(wl.price);
+          ctx.strokeStyle = 'rgba(251, 191, 36, 0.55)';
+          ctx.beginPath();
+          ctx.moveTo(ox, y);
+          ctx.lineTo(ox + w, y);
+          ctx.stroke();
+          ctx.fillStyle = '#fbbf24';
+          ctx.fillText(
+            w < 460
+              ? `★ $${formatCompactNumber(wl.notionalUsd)}`
+              : `★ $${formatCompactNumber(wl.notionalUsd)} (${Math.abs(wl.distancePct).toFixed(2)}%)`,
+            ox + w - 6,
+            Math.max(oy + 10, Math.min(oy + h - 4, y - 3))
+          );
+        }
+        ctx.restore();
+      }
+
+      // Left-edge price labels on heatmap
+      ctx.fillStyle = textSec;
+      ctx.font = '9px "JetBrains Mono", monospace';
+      ctx.textAlign = 'left';
+      const labelCount = Math.min(5, Math.max(3, Math.floor(h / 32)));
+      for (let i = 0; i < labelCount; i++) {
+        const frac = i / Math.max(1, labelCount - 1);
+        const p = maxP - frac * pSpan;
+        const y = oy + Math.min(h - 5, Math.max(10, frac * h + 2));
+        ctx.fillText(p.toFixed(dec), ox + 6, y);
+      }
+
+      // Subtle compact badge on narrow mobile heatmap band
+      if (w < 460) {
+        ctx.fillStyle = primaryHex;
+        ctx.font = '9px "JetBrains Mono", monospace';
+        ctx.textAlign = 'right';
+        ctx.fillText(`ISI (${recentHist.length})`, ox + w - 6, oy + 11);
       }
     };
 
@@ -276,7 +444,9 @@ export const OrderBookHeatmap = forwardRef<OrderBookHeatmapHandle, OrderBookHeat
       const levelLimit =
         mode === 'depth'
           ? Math.min(40, Math.max(20, Math.floor((h - 32) / 11)))
-          : 20;
+          : h < 130
+            ? Math.max(4, Math.floor((h - 24) / 13))
+            : 20;
       const asks = book.asks.slice(0, levelLimit).reverse();
       const bids = book.bids.slice(0, levelLimit);
       const maxQty = Math.max(
@@ -311,11 +481,27 @@ export const OrderBookHeatmap = forwardRef<OrderBookHeatmapHandle, OrderBookHeat
       }
       const totalCumMax = Math.max(1e-9, askCum, bids.reduce((s, [, q]) => s + q, 0));
 
+      const midRefPrice = ms?.midPrice || refPriceForHit(book);
+
       asks.forEach(([price, qty], idx) => {
         const intensity = Math.min(1, Math.sqrt(qty / maxQty));
         const y = oy + topPad + idx * askRowH;
         const barW = w * intensity;
         const isWall = wallPrices.has(price);
+
+        depthHitBoxesRef.current.push({
+          side: 'ask',
+          price,
+          qty,
+          cumulative: askCums[idx],
+          notionalUsd: price * qty,
+          distancePct: midRefPrice > 0 ? ((price - midRefPrice) / midRefPrice) * 100 : 0,
+          isWall,
+          xLeft: ox,
+          xRight: ox + w,
+          yTop: y,
+          yBottom: y + askRowH,
+        });
 
         ctx.fillStyle = `rgba(${negR}, ${negG}, ${negB}, 0.08)`;
         ctx.fillRect(ox, y, w * (askCums[idx] / totalCumMax), askRowH);
@@ -366,6 +552,20 @@ export const OrderBookHeatmap = forwardRef<OrderBookHeatmapHandle, OrderBookHeat
         const barW = w * intensity;
         const isWall = wallPrices.has(price);
 
+        depthHitBoxesRef.current.push({
+          side: 'bid',
+          price,
+          qty,
+          cumulative: bidCum,
+          notionalUsd: price * qty,
+          distancePct: midRefPrice > 0 ? ((price - midRefPrice) / midRefPrice) * 100 : 0,
+          isWall,
+          xLeft: ox,
+          xRight: ox + w,
+          yTop: y,
+          yBottom: y + bidRowH,
+        });
+
         ctx.fillStyle = `rgba(${posR}, ${posG}, ${posB}, 0.08)`;
         ctx.fillRect(ox, y, w * (bidCum / totalCumMax), bidRowH);
 
@@ -387,6 +587,111 @@ export const OrderBookHeatmap = forwardRef<OrderBookHeatmapHandle, OrderBookHeat
         }
       });
       ctx.textBaseline = 'alphabetic';
+    };
+
+    const refPriceForHit = (b: OrderBook): number =>
+      currentPrice || dataRef.current.ms?.midPrice || b.bids[0]?.[0] || 0;
+
+    const inspectCanvasPoint = (x: number, y: number): InspectedOrderLevel | null => {
+      // 1) Exact depth bar hit test
+      for (const box of depthHitBoxesRef.current) {
+        if (x >= box.xLeft && x <= box.xRight && y >= box.yTop && y <= box.yBottom) {
+          return {
+            side: box.side,
+            price: box.price,
+            qty: box.qty,
+            cumulative: box.cumulative,
+            notionalUsd: box.notionalUsd,
+            distancePct: box.distancePct,
+            isWall: box.isWall,
+          };
+        }
+      }
+
+      // 2) Fallback: map heatmap Y coordinate to nearest live book level
+      const hm = heatmapBoundsRef.current;
+      const { book, ms } = dataRef.current;
+      if (hm && x >= hm.ox && x <= hm.ox + hm.w && y >= hm.oy && y <= hm.oy + hm.h) {
+        const frac = (hm.oy + hm.h - y) / Math.max(1, hm.h);
+        const targetPrice = hm.minP + frac * (hm.maxP - hm.minP);
+        const midRef = ms?.midPrice || refPriceForHit(book);
+        const wallSet = new Set((ms?.walls ?? []).map((wl) => wl.price));
+        const useAsk = targetPrice >= midRef;
+        const list = useAsk ? book.asks : book.bids;
+        if (list.length === 0) return null;
+
+        let bestIdx = 0;
+        let bestDiff = Infinity;
+        for (let i = 0; i < Math.min(list.length, 100); i++) {
+          const diff = Math.abs(list[i][0] - targetPrice);
+          if (diff < bestDiff) {
+            bestDiff = diff;
+            bestIdx = i;
+          }
+        }
+        let cum = 0;
+        for (let i = 0; i <= bestIdx; i++) cum += list[i][1];
+        const [price, qty] = list[bestIdx];
+        return {
+          side: useAsk ? 'ask' : 'bid',
+          price,
+          qty,
+          cumulative: cum,
+          notionalUsd: price * qty,
+          distancePct: midRef > 0 ? ((price - midRef) / midRef) * 100 : 0,
+          isWall: wallSet.has(price),
+        };
+      }
+
+      return null;
+    };
+
+    const handleCanvasPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+      const rect = e.currentTarget.getBoundingClientRect();
+      const x = e.clientX - rect.left;
+      const y = e.clientY - rect.top;
+      pointerStartRef.current = { x, y, triggered: false };
+      clearLongPress();
+
+      if (e.pointerType === 'touch') {
+        longPressTimerRef.current = window.setTimeout(() => {
+          const level = inspectCanvasPoint(x, y);
+          if (level) {
+            triggerHaptic(12);
+            setSelectedLevel(level);
+            if (pointerStartRef.current) pointerStartRef.current.triggered = true;
+          }
+        }, 300);
+      }
+    };
+
+    const handleCanvasPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+      if (!pointerStartRef.current) return;
+      const rect = e.currentTarget.getBoundingClientRect();
+      const dx = e.clientX - rect.left - pointerStartRef.current.x;
+      const dy = e.clientY - rect.top - pointerStartRef.current.y;
+      if (Math.hypot(dx, dy) > 10) {
+        clearLongPress();
+      }
+    };
+
+    const handleCanvasPointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+      const start = pointerStartRef.current;
+      clearLongPress();
+      pointerStartRef.current = null;
+      if (!start || start.triggered) return;
+
+      // Immediate inspection on desktop click or clean short tap without scroll
+      const rect = e.currentTarget.getBoundingClientRect();
+      const x = e.clientX - rect.left;
+      const y = e.clientY - rect.top;
+      if (Math.hypot(x - start.x, y - start.y) <= 8) {
+        const level = inspectCanvasPoint(x, y);
+        if (level) {
+          if (e.pointerType === 'touch') triggerHaptic(8);
+          setSelectedLevel(level);
+        }
+      }
     };
 
     useImperativeHandle(ref, () => ({
@@ -412,18 +717,18 @@ export const OrderBookHeatmap = forwardRef<OrderBookHeatmapHandle, OrderBookHeat
 
     return (
       <div
-        className={`flex flex-col border-t border-[var(--border)] bg-[var(--panel-bg)] min-h-0 ${
+        className={`workspace-heatmap-pane flex flex-col border-t border-[var(--border)] bg-[var(--panel-bg)] min-h-0 ${
           visible ? '' : 'hidden'
         } ${
           fullHeight
-            ? 'flex-1 h-auto max-md:flex-[1_0_320px] max-md:min-h-[320px]'
+            ? 'workspace-heatmap-pane-full flex-1 h-auto max-md:flex-[1_0_320px] max-md:min-h-[320px]'
             : 'flex-[0_0_210px] h-[210px] max-md:flex-[0_0_200px] max-md:h-[200px]'
         }`}
       >
-        <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 border-b border-[var(--border)] shrink-0">
+        <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 px-3 py-1.5 border-b border-[var(--border)] shrink-0">
           <div className="flex items-center gap-3 min-w-0">
             <span className="font-display text-[12px] font-bold tracking-wider text-[var(--primary)] whitespace-nowrap">
-              EMİR DEFTERİ ISI HARİTASI
+              <span className="hidden sm:inline">EMİR DEFTERİ </span>ISI HARİTASI
             </span>
             {microstructure && (
               <div className="hidden sm:flex items-center gap-3 text-[10px] font-mono-tabular text-[var(--text-secondary)]">
@@ -543,7 +848,7 @@ export const OrderBookHeatmap = forwardRef<OrderBookHeatmapHandle, OrderBookHeat
             <button
               type="button"
               onClick={() => setMode('hybrid')}
-              className={`px-2 py-0.5 text-[10px] rounded border cursor-pointer transition-colors whitespace-nowrap ${
+              className={`px-2.5 py-1 min-h-[28px] max-md:min-h-[38px] text-[10px] rounded border cursor-pointer transition-colors whitespace-nowrap touch-manipulation ${
                 mode === 'hybrid'
                   ? 'border-[var(--primary)] bg-[var(--primary-soft)] text-[var(--primary)]'
                   : 'border-[var(--border)] text-[var(--text-secondary)] hover:text-[var(--text-main)]'
@@ -554,7 +859,7 @@ export const OrderBookHeatmap = forwardRef<OrderBookHeatmapHandle, OrderBookHeat
             <button
               type="button"
               onClick={() => setMode('depth')}
-              className={`px-2 py-0.5 text-[10px] rounded border cursor-pointer transition-colors whitespace-nowrap ${
+              className={`px-2.5 py-1 min-h-[28px] max-md:min-h-[38px] text-[10px] rounded border cursor-pointer transition-colors whitespace-nowrap touch-manipulation ${
                 mode === 'depth'
                   ? 'border-[var(--primary)] bg-[var(--primary-soft)] text-[var(--primary)]'
                   : 'border-[var(--border)] text-[var(--text-secondary)] hover:text-[var(--text-main)]'
@@ -565,9 +870,180 @@ export const OrderBookHeatmap = forwardRef<OrderBookHeatmapHandle, OrderBookHeat
           </div>
         </div>
 
+        {/* Always-visible compact mobile micro-stats row (Spread, Imb, Duvar) */}
+        {microstructure && (
+          <div className="flex sm:hidden items-center justify-between gap-2 px-3 py-1 border-b border-[var(--border)] bg-[var(--input-bg)]/60 text-[10px] font-mono-tabular shrink-0">
+            <span>
+              Spread:{' '}
+              <strong className="text-[var(--text-main)]">
+                {microstructure.spreadBps.toFixed(2)} bps
+              </strong>
+            </span>
+            <span>
+              Imb:{' '}
+              <strong style={{ color: imbPct >= 0 ? 'var(--positive)' : 'var(--negative)' }}>
+                {imbPct >= 0 ? '+' : ''}
+                {imbPct.toFixed(1)}%
+              </strong>
+            </span>
+            <span className="truncate">
+              Duvar:{' '}
+              <strong className={microstructure.walls.length > 0 ? 'text-[var(--neutral)]' : 'text-[var(--text-secondary)]'}>
+                {microstructure.walls.length > 0
+                  ? `${microstructure.walls.length} ($${formatCompactNumber(
+                      microstructure.walls.reduce((s, w) => s + w.notionalUsd, 0)
+                    )})`
+                  : '0'}
+              </strong>
+            </span>
+          </div>
+        )}
+
         <div className="relative flex-1 min-h-0 w-full">
-          <canvas ref={canvasRef} className="block w-full h-full" />
+          <canvas
+            ref={canvasRef}
+            onPointerDown={handleCanvasPointerDown}
+            onPointerMove={handleCanvasPointerMove}
+            onPointerUp={handleCanvasPointerUp}
+            onPointerCancel={clearLongPress}
+            onPointerLeave={clearLongPress}
+            className="block w-full h-full cursor-pointer select-none"
+            title="Seviye detayı için dokunun veya basılı tutun"
+          />
         </div>
+
+        {/* Order Book Level Detail Bottom Sheet */}
+        {selectedLevel && (
+          <div
+            className="fixed inset-0 z-[2350] flex items-end md:items-center md:justify-center"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Emir defteri seviye detayı"
+          >
+            <div
+              className="absolute inset-0 bg-black/50 backdrop-blur-[1px]"
+              onClick={() => setSelectedLevel(null)}
+            />
+            <div
+              className="relative w-full md:max-w-sm rounded-t-2xl md:rounded-xl border border-[var(--border-strong)] bg-[var(--panel-bg)] shadow-2xl overflow-hidden"
+              style={{ paddingBottom: 'max(0.75rem, env(safe-area-inset-bottom))' }}
+            >
+              <div className="flex flex-col items-center pt-2 pb-2 px-4 border-b border-[var(--border)]">
+                <span className="md:hidden w-10 h-1 rounded-full bg-[var(--border-strong)] mb-2" aria-hidden="true" />
+                <div className="w-full flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span
+                      className="px-2 py-0.5 rounded text-[10px] font-mono-tabular font-bold border"
+                      style={{
+                        color: selectedLevel.side === 'bid' ? 'var(--positive)' : 'var(--negative)',
+                        borderColor: selectedLevel.side === 'bid' ? 'var(--positive)' : 'var(--negative)',
+                        backgroundColor:
+                          selectedLevel.side === 'bid' ? 'var(--positive-soft)' : 'var(--negative-soft)',
+                      }}
+                    >
+                      {selectedLevel.side === 'bid' ? 'ALIŞ' : 'SATIŞ'}
+                    </span>
+                    {selectedLevel.isWall && (
+                      <span className="px-2 py-0.5 rounded text-[10px] font-mono-tabular font-bold border border-[var(--neutral)] bg-[var(--neutral-soft)] text-[var(--neutral)]">
+                        ★ DUVAR
+                      </span>
+                    )}
+                    <span className="font-display text-[15px] font-bold tracking-wide text-[var(--text-main)] truncate">
+                      KADEME DETAYI
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedLevel(null)}
+                    className="p-2 min-w-[44px] min-h-[44px] flex items-center justify-center rounded text-[var(--text-secondary)] hover:text-[var(--text-main)] cursor-pointer touch-manipulation"
+                    aria-label="Kademe detayını kapat"
+                  >
+                    <X size={18} />
+                  </button>
+                </div>
+              </div>
+
+              <div className="p-3 space-y-3 font-mono-tabular">
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="px-2.5 py-2 rounded border border-[var(--border)] bg-[var(--input-bg)]">
+                    <div className="text-[9px] text-[var(--text-muted)] uppercase">Fiyat</div>
+                    <div
+                      className="text-[14px] font-bold mt-0.5"
+                      style={{
+                        color: selectedLevel.side === 'bid' ? 'var(--positive)' : 'var(--negative)',
+                      }}
+                    >
+                      {formatPrice(selectedLevel.price)}
+                    </div>
+                  </div>
+                  <div className="px-2.5 py-2 rounded border border-[var(--border)] bg-[var(--input-bg)]">
+                    <div className="text-[9px] text-[var(--text-muted)] uppercase">Miktar (Qty)</div>
+                    <div className="text-[14px] font-bold text-[var(--text-main)] mt-0.5">
+                      {formatOrderQty(selectedLevel.qty)}
+                    </div>
+                  </div>
+                  <div className="px-2.5 py-2 rounded border border-[var(--border)] bg-[var(--input-bg)]">
+                    <div className="text-[9px] text-[var(--text-muted)] uppercase">Kümülatif</div>
+                    <div className="text-[13px] font-bold text-[var(--text-main)] mt-0.5">
+                      {formatOrderQty(selectedLevel.cumulative)}
+                    </div>
+                  </div>
+                  <div className="px-2.5 py-2 rounded border border-[var(--border)] bg-[var(--input-bg)]">
+                    <div className="text-[9px] text-[var(--text-muted)] uppercase">Tutar (USD)</div>
+                    <div className="text-[13px] font-bold text-[var(--text-main)] mt-0.5">
+                      ${formatCompactNumber(selectedLevel.notionalUsd)}
+                    </div>
+                  </div>
+                  <div className="px-2.5 py-2 rounded border border-[var(--border)] bg-[var(--input-bg)]">
+                    <div className="text-[9px] text-[var(--text-muted)] uppercase">Uzaklık (Mid)</div>
+                    <div className="text-[12px] font-bold text-[var(--text-secondary)] mt-0.5">
+                      {selectedLevel.distancePct >= 0 ? '+' : ''}
+                      {selectedLevel.distancePct.toFixed(3)}%
+                    </div>
+                  </div>
+                  <div className="px-2.5 py-2 rounded border border-[var(--border)] bg-[var(--input-bg)]">
+                    <div className="text-[9px] text-[var(--text-muted)] uppercase">Duvar mı?</div>
+                    <div
+                      className={`text-[12px] font-bold mt-0.5 ${
+                        selectedLevel.isWall ? 'text-[var(--neutral)]' : 'text-[var(--text-secondary)]'
+                      }`}
+                    >
+                      {selectedLevel.isWall ? 'Evet · Kurumsal' : 'Hayır'}
+                    </div>
+                  </div>
+                </div>
+
+                {microstructure && (
+                  <div className="pt-2 border-t border-[var(--border)] grid grid-cols-3 gap-2 text-[10px]">
+                    <div>
+                      <span className="text-[var(--text-muted)] block">Spread</span>
+                      <strong className="text-[var(--text-main)]">
+                        {microstructure.spreadBps.toFixed(2)} bps
+                      </strong>
+                    </div>
+                    <div>
+                      <span className="text-[var(--text-muted)] block">Imb / OFI</span>
+                      <strong style={{ color: imbPct >= 0 ? 'var(--positive)' : 'var(--negative)' }}>
+                        {imbPct >= 0 ? '+' : ''}
+                        {imbPct.toFixed(1)}% / {microstructure.ofiNormalized.toFixed(2)}
+                      </strong>
+                    </div>
+                    <div>
+                      <span className="text-[var(--text-muted)] block">Toplam Duvar</span>
+                      <strong className="text-[var(--neutral)]">
+                        {microstructure.walls.length} (
+                        ${formatCompactNumber(
+                          microstructure.walls.reduce((s, w) => s + w.notionalUsd, 0)
+                        )}
+                        )
+                      </strong>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     );
   }

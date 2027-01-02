@@ -21,7 +21,7 @@ import type {
   TradingSettings,
   TradingSignal,
 } from '../types/trading';
-import { audioEngine } from './audioEngine';
+import { audioEngine, triggerHaptic } from './audioEngine';
 import {
   buildCombinedStreamUrl,
   buildMultiTickerStreamUrl,
@@ -1695,6 +1695,7 @@ export class TradingEngine {
         `${formatPercent(rawPct)} (${s.realizedR >= 0 ? '+' : ''}${s.realizedR.toFixed(2)}R)`
       );
     } else if (exitTag === 'breakeven') {
+      triggerHaptic(8);
       this.notify(
         `BREAKEVEN KAPANIŞ · ${s.symbol}`,
         'info',

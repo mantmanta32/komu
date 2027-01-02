@@ -51,10 +51,10 @@ export function PWAInstallButton() {
                 <button
                   type="button"
                   onClick={() => setShowIOSGuide(false)}
-                  className="p-0.5 text-[var(--text-secondary)] hover:text-[var(--text-main)] cursor-pointer"
+                  className="p-2 min-w-[40px] min-h-[40px] max-md:min-w-[44px] max-md:min-h-[44px] flex items-center justify-center rounded text-[var(--text-secondary)] hover:text-[var(--text-main)] cursor-pointer touch-manipulation"
                   aria-label="Kapat"
                 >
-                  <X size={15} />
+                  <X size={16} />
                 </button>
               </div>
               <ol className="text-[11px] text-[var(--text-secondary)] space-y-1.5 list-decimal list-inside leading-relaxed">
