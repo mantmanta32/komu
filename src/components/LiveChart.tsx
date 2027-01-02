@@ -11,12 +11,14 @@ import {
   LineStyle,
 } from 'lightweight-charts';
 import { Plus, Minus, RotateCcw, Layers, X } from 'lucide-react';
-import type {
-  Candle,
-  ChartOverlayConfig,
-  IndicatorSnapshot,
-  ThemeMode,
-  TradingSignal,
+import {
+  TIMEFRAMES,
+  type Candle,
+  type ChartOverlayConfig,
+  type IndicatorSnapshot,
+  type ThemeMode,
+  type Timeframe,
+  type TradingSignal,
 } from '../types/trading';
 import { formatCompactNumber, formatPrice, getDecimalPlaces } from '../lib/formatters';
 
@@ -31,6 +33,8 @@ export interface LiveChartHandle {
 interface LiveChartProps {
   theme: ThemeMode;
   symbol: string;
+  timeframe?: Timeframe;
+  onChangeTimeframe?: (tf: Timeframe) => void;
   currentPrice: number;
   signals: TradingSignal[];
   focusedSignalId?: string | null;
@@ -40,6 +44,7 @@ interface LiveChartProps {
   onToggleOverlay: (key: keyof ChartOverlayConfig) => void;
   lastFlash: { type: 'buy' | 'sell' | 'tp' | 'sl' | 'war'; ts: number } | null;
   delta5s?: number;
+  fullHeight?: boolean;
   visible: boolean;
 }
 
@@ -57,10 +62,23 @@ function getCssVar(name: string, fallback: string): string {
   return val || fallback;
 }
 
+// Deterministic stylized grey candlestick bars [wickTop%, wickBottom%, bodyTop%, bodyBottom%, vol%]
+const SKELETON_CANDLES: ReadonlyArray<[number, number, number, number, number]> = [
+  [54, 76, 58, 70, 26], [49, 71, 54, 65, 34], [46, 68, 52, 62, 22], [41, 64, 46, 56, 42],
+  [44, 66, 48, 58, 30], [39, 61, 44, 54, 38], [35, 58, 40, 50, 48], [38, 60, 42, 52, 28],
+  [43, 66, 48, 59, 36], [47, 70, 52, 64, 44], [45, 67, 50, 60, 24], [38, 62, 43, 55, 52],
+  [33, 57, 38, 49, 60], [29, 51, 34, 43, 46], [32, 54, 37, 46, 32], [35, 58, 40, 50, 38],
+  [30, 53, 35, 45, 44], [25, 48, 30, 40, 54], [28, 51, 33, 43, 30], [31, 55, 36, 48, 40],
+  [26, 49, 31, 42, 50], [22, 45, 27, 37, 58], [24, 47, 29, 39, 34], [20, 44, 25, 35, 46],
+  [18, 41, 22, 33, 42], [21, 43, 25, 36, 36],
+];
+
 export const LiveChart = forwardRef<LiveChartHandle, LiveChartProps>(function LiveChart(
   {
     theme,
     symbol,
+    timeframe,
+    onChangeTimeframe,
     currentPrice,
     signals,
     focusedSignalId,
@@ -70,6 +88,7 @@ export const LiveChart = forwardRef<LiveChartHandle, LiveChartProps>(function Li
     onToggleOverlay,
     lastFlash,
     delta5s = 0,
+    fullHeight = false,
     visible,
   },
   ref
@@ -96,6 +115,7 @@ export const LiveChart = forwardRef<LiveChartHandle, LiveChartProps>(function Li
   const [flashColor, setFlashColor] = useState<string>('transparent');
   const [flashKey, setFlashKey] = useState(0);
   const [layersOpen, setLayersOpen] = useState(false);
+  const [hasCandleData, setHasCandleData] = useState(false);
   const [crosshairInfo, setCrosshairInfo] = useState<CrosshairInfo | null>(null);
   const lastTapRef = useRef<number>(0);
 
@@ -495,6 +515,19 @@ export const LiveChart = forwardRef<LiveChartHandle, LiveChartProps>(function Li
     }
     dynamicPriceLinesRef.current = [];
 
+    // Build prioritized price-line descriptors: dashed/dotted lines + short labels
+    // Axis labels only appear while crosshair is active, with progressive overlap suppression
+    const crosshairActive = crosshairInfo !== null;
+    interface LineSpec {
+      price: number;
+      color: string;
+      lineStyle: LineStyle;
+      shortTitle: string;
+      fullTitle: string;
+      priority: number;
+    }
+    const specs: LineSpec[] = [];
+
     // Show TP/SL/Entry lines ONLY for 1 signal: user-focused active signal, or latest active signal
     if (overlays.activeLevels) {
       const symbolActive = signals.filter((s) => s.symbol === symbol && s.status === 'active');
@@ -503,66 +536,100 @@ export const LiveChart = forwardRef<LiveChartHandle, LiveChartProps>(function Li
         symbolActive[0];
 
       if (target) {
-        dynamicPriceLinesRef.current.push(
-          series.createPriceLine({
-            price: target.price,
-            color: getCssVar('--primary', '#38bdf8'),
-            lineWidth: 1,
-            lineStyle: LineStyle.Dotted,
-            axisLabelVisible: true,
-            title: `${target.direction === 'buy' ? 'AL' : 'SAT'}`,
-          }),
-          series.createPriceLine({
+        specs.push(
+          {
             price: target.tp,
             color: pos,
-            lineWidth: 1,
             lineStyle: LineStyle.Dashed,
-            axisLabelVisible: true,
-            title: 'TP',
-          }),
-          series.createPriceLine({
+            shortTitle: 'TP',
+            fullTitle: 'TP',
+            priority: 100,
+          },
+          {
             price: target.sl,
             color: neg,
-            lineWidth: 1,
             lineStyle: LineStyle.Dashed,
-            axisLabelVisible: true,
-            title: 'SL',
-          })
+            shortTitle: 'SL',
+            fullTitle: 'SL',
+            priority: 95,
+          },
+          {
+            price: target.price,
+            color: getCssVar('--primary', '#38bdf8'),
+            lineStyle: LineStyle.Dotted,
+            shortTitle: 'E',
+            fullTitle: target.direction === 'buy' ? 'AL' : 'SAT',
+            priority: 85,
+          }
         );
       }
     }
 
-    // Volume Profile POC / VAH / VAL lines
+    // Volume Profile POC / VAH / VAL dashed/dotted lines
     if (overlays.volumeProfile && indicators.volumeProfile) {
       const vp = indicators.volumeProfile;
-      dynamicPriceLinesRef.current.push(
-        series.createPriceLine({
+      specs.push(
+        {
           price: vp.poc,
           color: '#f59e0b',
-          lineWidth: 1,
-          lineStyle: LineStyle.Solid,
-          axisLabelVisible: true,
-          title: 'POC',
-        }),
-        series.createPriceLine({
+          lineStyle: LineStyle.Dashed,
+          shortTitle: 'P',
+          fullTitle: 'POC',
+          priority: 60,
+        },
+        {
           price: vp.vah,
           color: 'rgba(245, 158, 11, 0.55)',
-          lineWidth: 1,
           lineStyle: LineStyle.Dotted,
-          axisLabelVisible: true,
-          title: 'VAH',
-        }),
-        series.createPriceLine({
+          shortTitle: 'H',
+          fullTitle: 'VAH',
+          priority: 40,
+        },
+        {
           price: vp.val,
           color: 'rgba(245, 158, 11, 0.55)',
-          lineWidth: 1,
           lineStyle: LineStyle.Dotted,
-          axisLabelVisible: true,
-          title: 'VAL',
+          shortTitle: 'L',
+          fullTitle: 'VAL',
+          priority: 35,
+        }
+      );
+    }
+
+    // Sort by priority so highest-priority badges win when prices cluster closely
+    specs.sort((a, b) => b.priority - a.priority);
+    const refP = currentPrice || (specs[0]?.price ?? 0);
+    const minGap = refP > 0 ? refP * 0.0035 : 0; // ~0.35% minimum vertical separation
+    const shownPrices: number[] = [];
+
+    for (const sp of specs) {
+      const tooClose = shownPrices.some((p) => Math.abs(p - sp.price) < minGap);
+      const showLabel = crosshairActive && !tooClose;
+      if (showLabel) shownPrices.push(sp.price);
+
+      dynamicPriceLinesRef.current.push(
+        series.createPriceLine({
+          price: sp.price,
+          color: sp.color,
+          lineWidth: 1,
+          lineStyle: sp.lineStyle,
+          axisLabelVisible: showLabel,
+          title: showLabel ? sp.fullTitle : sp.shortTitle,
         })
       );
     }
-  }, [signals, focusedSignalId, symbol, hiddenMarkerIds, overlays.activeLevels, overlays.volumeProfile, indicators.volumeProfile, theme]);
+  }, [
+    signals,
+    focusedSignalId,
+    symbol,
+    hiddenMarkerIds,
+    overlays.activeLevels,
+    overlays.volumeProfile,
+    indicators.volumeProfile,
+    theme,
+    crosshairInfo !== null,
+    currentPrice > 0 ? Math.round(currentPrice / Math.max(1e-8, currentPrice * 0.005)) : 0,
+  ]);
 
   // Trigger brief edge glow flash on signals / TP / SL / War mode
   useEffect(() => {
@@ -583,6 +650,8 @@ export const LiveChart = forwardRef<LiveChartHandle, LiveChartProps>(function Li
     setFullData(candles: Candle[], ind: IndicatorSnapshot) {
       lastCandlesRef.current = candles;
       lastIndicatorsRef.current = ind;
+      const nextHas = candles.length > 0;
+      setHasCandleData((prev) => (prev === nextHas ? prev : nextHas));
       if (!candleSeriesRef.current || !volumeSeriesRef.current || !chartRef.current) return;
 
       const candleData = candles.map((c) => ({
@@ -624,6 +693,8 @@ export const LiveChart = forwardRef<LiveChartHandle, LiveChartProps>(function Li
         const c = pendingCandleRef.current;
         pendingCandleRef.current = null;
         if (!c || !candleSeriesRef.current || !volumeSeriesRef.current) return;
+
+        setHasCandleData((prev) => (prev ? prev : true));
 
         const arr = lastCandlesRef.current;
         const prevLast = arr.length > 0 ? arr[arr.length - 1] : null;
@@ -690,10 +761,73 @@ export const LiveChart = forwardRef<LiveChartHandle, LiveChartProps>(function Li
 
   return (
     <div
-      className={`workspace-chart-pane relative flex-1 min-h-0 overflow-hidden max-md:flex-[1_0_320px] max-md:min-h-[320px] ${visible ? 'flex' : 'hidden'}`}
+      className={`workspace-chart-pane relative flex-1 min-h-0 overflow-hidden ${
+        fullHeight
+          ? 'max-md:flex-1 max-md:min-h-0'
+          : 'max-md:flex-[1_1_55%] max-md:min-h-[180px]'
+      } ${visible ? 'flex' : 'hidden'}`}
       style={{ background: 'transparent' }}
     >
       <div ref={containerRef} className="w-full h-full" />
+
+      {/* Grey candlestick skeleton shown before live candles arrive */}
+      {!hasCandleData && (
+        <div
+          className="pointer-events-none absolute inset-0 z-10 overflow-hidden bg-[var(--bg)]/60"
+          aria-hidden="true"
+        >
+          {/* Subtle horizontal grid lines */}
+          {[18, 36, 54, 72, 86].map((topPct) => (
+            <div
+              key={topPct}
+              className="absolute left-0 right-14 border-t border-dashed border-[var(--border)]/70"
+              style={{ top: `${topPct}%` }}
+            />
+          ))}
+
+          {/* Right price-axis skeleton ticks */}
+          <div className="absolute top-0 right-2 bottom-6 w-10 flex flex-col justify-between py-6">
+            {[0, 1, 2, 3, 4].map((idx) => (
+              <span
+                key={idx}
+                className="skeleton-shimmer h-[9px] w-full rounded-[2px]"
+              />
+            ))}
+          </div>
+
+          {/* Stylized grey candles + volume bars */}
+          <div className="absolute left-3 right-16 top-10 bottom-6 flex items-end justify-between gap-[3px] sm:gap-[5px]">
+            {SKELETON_CANDLES.map(([wickTop, wickBottom, bodyTop, bodyBottom, volH], idx) => (
+              <div key={idx} className="relative flex-1 h-full min-w-[4px] max-w-[14px]">
+                {/* Wick */}
+                <span
+                  className="absolute left-1/2 -translate-x-1/2 w-[1.5px] rounded-full bg-[var(--text-muted)]/35"
+                  style={{
+                    top: `${wickTop}%`,
+                    height: `${Math.max(8, wickBottom - wickTop)}%`,
+                  }}
+                />
+                {/* Candle body */}
+                <span
+                  className="absolute inset-x-[1px] rounded-[2px] bg-[var(--border-strong)]/75"
+                  style={{
+                    top: `${bodyTop}%`,
+                    height: `${Math.max(4, bodyBottom - bodyTop)}%`,
+                  }}
+                />
+                {/* Volume histogram bar */}
+                <span
+                  className="absolute bottom-0 inset-x-[1px] rounded-t-[1px] bg-[var(--border-strong)]/40"
+                  style={{ height: `${Math.round(volH * 0.24)}%` }}
+                />
+              </div>
+            ))}
+          </div>
+
+          {/* GPU shimmer sheen */}
+          <div className="skeleton-sweep-overlay absolute inset-0" />
+        </div>
+      )}
 
       {/* GPU-composited border flash on signal / TP / SL / War trigger */}
       {flashKey > 0 && (
@@ -729,37 +863,77 @@ export const LiveChart = forwardRef<LiveChartHandle, LiveChartProps>(function Li
         )}
       </div>
 
-      {/* Mobile single Katmanlar trigger — top-left */}
-      <div className="flex md:hidden items-center gap-1.5 absolute top-2 left-2 z-30">
+      {/* Mobile floating HUD: Katmanlar pill + Quick Timeframe Pill Bar */}
+      <div className="flex md:hidden items-center justify-between gap-2 absolute top-2 left-2 right-2 z-30 pointer-events-none">
         <button
           type="button"
           onClick={() => setLayersOpen(true)}
-          className={`inline-flex items-center gap-1.5 min-h-[44px] px-3 rounded-md border text-[11px] font-semibold font-mono-tabular shadow-sm cursor-pointer touch-manipulation transition-colors ${
+          className={`glass-surface pointer-events-auto inline-flex items-center gap-1.5 min-h-[36px] px-2.5 rounded-full border text-[11px] font-semibold font-mono-tabular cursor-pointer touch-manipulation transition-colors shrink-0 ${
             layersOpen
-              ? 'border-[var(--primary)] bg-[var(--primary-soft)] text-[var(--primary)]'
-              : 'border-[var(--border-strong)] bg-[var(--panel-bg)]/90 text-[var(--text-main)] backdrop-blur-sm'
+              ? 'border-[var(--primary)] text-[var(--primary)]'
+              : 'border-[var(--border-strong)]/80 text-[var(--text-main)]'
           }`}
           aria-label="Grafik katmanlarını aç"
         >
-          <Layers size={15} />
-          <span>Katmanlar</span>
-          <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--primary-soft)] text-[var(--primary)] leading-none">
+          <Layers size={13} />
+          <span>Katman</span>
+          <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-[var(--primary-soft)] text-[var(--primary)] leading-none font-bold">
             {activeOverlayCount}
           </span>
           {indicators.squeezeActive && (
             <span
-              className="w-2 h-2 rounded-full bg-[var(--neutral)] anim-live-dot"
+              className="w-1.5 h-1.5 rounded-full bg-[var(--neutral)] anim-live-dot"
               title="Squeeze Aktif"
               aria-label="Squeeze Aktif"
             />
           )}
         </button>
+
+        {onChangeTimeframe && timeframe && (
+          <div
+            className="glass-surface pointer-events-auto flex items-center gap-0.5 p-0.5 rounded-full border border-[var(--border-strong)]/80 overflow-x-auto no-scrollbar max-w-[60vw]"
+            role="group"
+            aria-label="Hızlı zaman aralığı"
+          >
+            {TIMEFRAMES.map((tf) => {
+              const active = tf === timeframe;
+              return (
+                <button
+                  key={tf}
+                  type="button"
+                  onClick={() => onChangeTimeframe(tf)}
+                  className={`px-2 py-1 min-h-[30px] rounded-full font-mono-tabular text-[10px] font-bold whitespace-nowrap cursor-pointer touch-manipulation transition-colors ${
+                    active
+                      ? 'bg-[var(--primary)] text-[#090c10] shadow-xs'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-main)]'
+                  }`}
+                >
+                  {tf}
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
+
+      {/* Compact single-line Volume Profile mini-readout (POC / VAH / VAL) — visible when crosshair idle */}
+      {!crosshairInfo && overlays.volumeProfile && indicators.volumeProfile && (
+        <div className="glass-surface pointer-events-none absolute z-20 left-2 top-[46px] md:top-[44px] max-w-[calc(100%-76px)] px-2.5 py-0.5 rounded-full md:rounded border border-[var(--border)] font-mono-tabular text-[9px] text-[var(--text-secondary)] truncate whitespace-nowrap">
+          <span className="text-[var(--neutral)] font-semibold">POC</span>{' '}
+          {formatPrice(indicators.volumeProfile.poc)}
+          <span className="mx-1 text-[var(--text-muted)]">·</span>
+          <span className="text-[var(--text-muted)]">VAH</span>{' '}
+          {formatPrice(indicators.volumeProfile.vah)}
+          <span className="mx-1 text-[var(--text-muted)]">·</span>
+          <span className="text-[var(--text-muted)]">VAL</span>{' '}
+          {formatPrice(indicators.volumeProfile.val)}
+        </div>
+      )}
 
       {/* Live Crosshair Info Card (Price, RSI, Delta) */}
       {crosshairInfo && (
         <div
-          className="pointer-events-none absolute z-30 left-2 top-[58px] md:top-[48px] max-w-[calc(100%-76px)] px-2.5 py-1.5 rounded-md border border-[var(--border-strong)] bg-[var(--panel-bg)]/92 backdrop-blur-sm shadow-md font-mono-tabular text-[11px] flex flex-wrap items-center gap-x-2.5 gap-y-0.5"
+          className="glass-surface pointer-events-none absolute z-30 left-2 top-[46px] md:top-[48px] max-w-[calc(100%-76px)] px-2.5 py-1.5 rounded-xl md:rounded-md border border-[var(--border-strong)] shadow-md font-mono-tabular text-[11px] flex flex-wrap items-center gap-x-2.5 gap-y-0.5"
           role="status"
           aria-live="off"
         >
@@ -816,8 +990,12 @@ export const LiveChart = forwardRef<LiveChartHandle, LiveChartProps>(function Li
         </div>
       )}
 
-      {/* TradingView-style zoom controls — bottom-right above time axis (horizontal row on mobile) */}
-      <div className="absolute bottom-8 right-16 z-30 flex flex-row gap-1.5">
+      {/* Desktop 34px vertical zoom rail */}
+      <div
+        className="hidden md:flex absolute bottom-8 right-[60px] z-30 flex-col w-[34px] rounded-lg border border-[var(--border-strong)] bg-[var(--panel-bg)]/82 backdrop-blur-sm shadow-md divide-y divide-[var(--border)] overflow-visible"
+        role="group"
+        aria-label="Grafik yakınlaştırma kontrolleri"
+      >
         <button
           type="button"
           onClick={() => {
@@ -830,9 +1008,9 @@ export const LiveChart = forwardRef<LiveChartHandle, LiveChartProps>(function Li
           }}
           title="Yakınlaştır"
           aria-label="Yakınlaştır"
-          className="min-w-[40px] min-h-[40px] max-md:min-w-[44px] max-md:min-h-[44px] p-2 flex items-center justify-center rounded-md border border-[var(--border-strong)] bg-[var(--panel-bg)]/90 text-[var(--text-main)] hover:border-[var(--primary)] hover:bg-[var(--hover-bg)] backdrop-blur-sm shadow-sm cursor-pointer transition-colors touch-manipulation"
+          className="relative w-full min-h-[44px] p-2 flex items-center justify-center rounded-t-lg text-[var(--text-main)] hover:text-[var(--primary)] hover:bg-[var(--hover-bg)]/80 cursor-pointer transition-colors touch-manipulation before:content-[''] before:absolute before:inset-y-0 before:-inset-x-[5px]"
         >
-          <Plus size={16} />
+          <Plus size={15} />
         </button>
         <button
           type="button"
@@ -846,20 +1024,32 @@ export const LiveChart = forwardRef<LiveChartHandle, LiveChartProps>(function Li
           }}
           title="Uzaklaştır"
           aria-label="Uzaklaştır"
-          className="min-w-[40px] min-h-[40px] max-md:min-w-[44px] max-md:min-h-[44px] p-2 flex items-center justify-center rounded-md border border-[var(--border-strong)] bg-[var(--panel-bg)]/90 text-[var(--text-main)] hover:border-[var(--primary)] hover:bg-[var(--hover-bg)] backdrop-blur-sm shadow-sm cursor-pointer transition-colors touch-manipulation"
+          className="relative w-full min-h-[44px] p-2 flex items-center justify-center text-[var(--text-main)] hover:text-[var(--primary)] hover:bg-[var(--hover-bg)]/80 cursor-pointer transition-colors touch-manipulation before:content-[''] before:absolute before:inset-y-0 before:-inset-x-[5px]"
         >
-          <Minus size={16} />
+          <Minus size={15} />
         </button>
         <button
           type="button"
           onClick={() => chartRef.current?.timeScale().fitContent()}
           title="Görünümü Sıfırla (Çift dokun)"
           aria-label="Görünümü Sıfırla"
-          className="min-w-[40px] min-h-[40px] max-md:min-w-[44px] max-md:min-h-[44px] p-2 flex items-center justify-center rounded-md border border-[var(--border-strong)] bg-[var(--panel-bg)]/90 text-[var(--text-main)] hover:border-[var(--primary)] hover:bg-[var(--hover-bg)] backdrop-blur-sm shadow-sm cursor-pointer transition-colors touch-manipulation"
+          className="relative w-full min-h-[44px] p-2 flex items-center justify-center rounded-b-lg text-[var(--text-main)] hover:text-[var(--primary)] hover:bg-[var(--hover-bg)]/80 cursor-pointer transition-colors touch-manipulation before:content-[''] before:absolute before:inset-y-0 before:-inset-x-[5px]"
         >
-          <RotateCcw size={15} />
+          <RotateCcw size={14} />
         </button>
       </div>
+
+      {/* Mobile single Fit-Content pill (pinch-to-zoom is native; avoids price-axis collisions) */}
+      <button
+        type="button"
+        onClick={() => chartRef.current?.timeScale().fitContent()}
+        title="Görünümü Sıfırla"
+        aria-label="Grafik görünümünü sıfırla"
+        className="glass-surface md:hidden absolute bottom-7 right-[64px] z-30 inline-flex items-center gap-1 min-h-[34px] px-2.5 rounded-full border border-[var(--border-strong)]/80 text-[10px] font-mono-tabular font-semibold text-[var(--text-main)] cursor-pointer touch-manipulation"
+      >
+        <RotateCcw size={12} />
+        <span>Sıfırla</span>
+      </button>
 
       {/* Mobile Chart Layers Bottom Sheet */}
       {layersOpen && (
@@ -870,11 +1060,11 @@ export const LiveChart = forwardRef<LiveChartHandle, LiveChartProps>(function Li
           aria-label="Grafik katmanları"
         >
           <div
-            className="absolute inset-0 bg-black/50 backdrop-blur-[1px]"
+            className="absolute inset-0 bg-black/55 backdrop-blur-[2px]"
             onClick={() => setLayersOpen(false)}
           />
           <div
-            className="relative w-full rounded-t-2xl border-t border-x border-[var(--border-strong)] bg-[var(--panel-bg)] shadow-2xl overflow-hidden"
+            className="sheet-spring relative w-full rounded-t-3xl border-t border-x border-[var(--border-strong)] bg-[var(--panel-bg)] shadow-2xl overflow-hidden"
             style={{ paddingBottom: 'max(0.75rem, env(safe-area-inset-bottom))' }}
           >
             <div className="flex flex-col items-center pt-2 pb-2 px-4 border-b border-[var(--border)]">

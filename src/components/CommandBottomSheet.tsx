@@ -86,7 +86,7 @@ export function CommandBottomSheet({
 
   if (!open) return null;
 
-  const { marketData, indicators, orderFlow, confluence, stats, anomalyReport, recentSpoofs } = snapshot;
+  const { marketData, indicators, microstructure, orderFlow, confluence, stats, anomalyReport, recentSpoofs } = snapshot;
   const buyChargeRatio = Math.min(1, confluence.buyScore / Math.max(1, confluence.buyThreshold));
   const sellChargeRatio = Math.min(1, confluence.sellScore / Math.max(1, confluence.sellThreshold));
 
@@ -179,24 +179,69 @@ export function CommandBottomSheet({
             ? 'var(--negative)'
             : undefined,
     },
+    {
+      label: 'Uyum',
+      value: `${confluence.buyScore}A / ${confluence.sellScore}S`,
+      color:
+        confluence.buyScore > confluence.sellScore
+          ? 'var(--positive)'
+          : confluence.sellScore > confluence.buyScore
+            ? 'var(--negative)'
+            : 'var(--text-main)',
+    },
   ];
+
+  const isFull = snap === 'full';
+  const latestSignal = snapshot.signals[0] ?? null;
+  const latestPending = snapshot.pendingSignals[0] ?? null;
+  const latestAnomaly = anomalyReport.recent[0] ?? null;
+  const latestSpoof = recentSpoofs[0] ?? null;
+
+  const formatShortTime = (ts: number, withSeconds = false) =>
+    new Date(ts).toLocaleTimeString('tr-TR', {
+      hour: '2-digit',
+      minute: '2-digit',
+      ...(withSeconds ? { second: '2-digit' } : {}),
+    });
+
+  const tabSubtitles: Record<CommandSheetTab, string> = {
+    symbol: `${snapshot.currentSymbol} · ${snapshot.feedSource}`,
+    time: `${snapshot.currentTimeframe} · ${snapshot.candleCount} mum`,
+    market: marketData.price > 0 ? formatPrice(marketData.price) : 'Veri bekleniyor',
+    risk: `${confluence.buyScore}A/${confluence.sellScore}S · Risk ${anomalyReport.riskScore}`,
+  };
+
+  const signalStatusLabel = (status: 'active' | 'tp' | 'sl' | 'closed') => {
+    switch (status) {
+      case 'active':
+        return { text: 'AKTİF', color: 'var(--primary)' };
+      case 'tp':
+        return { text: 'TP', color: 'var(--positive)' };
+      case 'sl':
+        return { text: 'SL', color: 'var(--negative)' };
+      default:
+        return { text: 'KAPALI', color: 'var(--text-secondary)' };
+    }
+  };
 
   return (
     <div
-      className="fixed inset-0 z-[2100] md:hidden flex items-end"
+      className="mobile-command-sheet fixed inset-0 z-[2100] md:hidden flex items-end"
       role="dialog"
       aria-modal="true"
       aria-label="Komuta paneli"
     >
-      {/* Semi-transparent scrim */}
+      {/* Semi-transparent scrim with proportional dimming */}
       <div
-        className="absolute inset-0 bg-black/50 backdrop-blur-[1px]"
+        className={`absolute inset-0 backdrop-blur-[2px] transition-opacity duration-200 ${
+          snap === 'full' ? 'bg-black/65' : 'bg-black/48'
+        }`}
         onClick={onClose}
       />
 
       {/* Bottom Sheet */}
       <section
-        className="relative w-full flex flex-col rounded-t-2xl border-t border-x border-[var(--border-strong)] bg-[var(--panel-bg)] shadow-2xl overflow-hidden transition-[height] duration-200 ease-out"
+        className="sheet-spring relative w-full flex flex-col rounded-t-3xl border-t border-x border-[var(--border-strong)] bg-[var(--panel-bg)] shadow-2xl overflow-hidden transition-[height] duration-250"
         style={{
           height: `${baseHeightVh}dvh`,
           transform: translateStyle,
@@ -235,7 +280,7 @@ export function CommandBottomSheet({
                 type="button"
                 onPointerDown={(e) => e.stopPropagation()}
                 onClick={() => setSnap((prev) => (prev === 'half' ? 'full' : 'half'))}
-                className="px-2 py-1 min-h-[36px] text-[10px] font-mono-tabular rounded border border-[var(--border)] bg-[var(--panel-elevated)] text-[var(--text-secondary)] cursor-pointer touch-manipulation"
+                className="px-2.5 py-1 min-h-[44px] text-[10px] font-mono-tabular font-semibold rounded border border-[var(--border)] bg-[var(--panel-elevated)] text-[var(--text-secondary)] cursor-pointer touch-manipulation"
                 aria-label={snap === 'full' ? 'Yarı ekrana küçült' : 'Tam yüksekliğe genişlet'}
               >
                 {snap === 'full' ? 'Küçült' : 'Genişlet'}
@@ -253,27 +298,59 @@ export function CommandBottomSheet({
           </div>
         </div>
 
-        {/* Horizontal quick-glance metric chips */}
+        {/* Compact single-row horizontal quick-glance metric strip */}
         <div className="flex items-center gap-1.5 px-3 pb-2 overflow-x-auto no-scrollbar shrink-0">
           {quickMetrics.map((m) => (
             <div
               key={m.label}
-              className="shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-[var(--border)] bg-[var(--input-bg)] font-mono-tabular text-[10px]"
+              className="shrink-0 flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-[var(--border)] bg-[var(--input-bg)] font-mono-tabular text-[10px]"
             >
               <span className="text-[var(--text-muted)]">{m.label}</span>
-              <strong style={{ color: m.color ?? 'var(--text-main)' }}>{m.value}</strong>
+              {m.value === '-' ? (
+                <span className="skeleton-shimmer inline-block h-[10px] w-[36px] rounded-[2px]" aria-hidden="true" />
+              ) : (
+                <strong style={{ color: m.color ?? 'var(--text-main)' }}>
+                  {m.value}
+                </strong>
+              )}
             </div>
           ))}
         </div>
 
-        {/* Segmented tabs: Sembol · Zaman · Piyasa · Risk */}
+        {/* Segmented tabs: 1x4 bar in half mode, 2x2 card grid in full mode */}
         <div
-          className="grid grid-cols-4 gap-1 px-3 py-1.5 border-y border-[var(--border)] bg-[var(--panel-elevated)] shrink-0"
+          className={`px-3 py-1.5 border-y border-[var(--border)] bg-[var(--panel-elevated)] shrink-0 ${
+            isFull ? 'grid grid-cols-2 gap-2 py-2' : 'grid grid-cols-4 gap-1'
+          }`}
           role="tablist"
           aria-label="Komuta sekmeleri"
         >
           {TABS.map(({ key, label, Icon }) => {
             const active = activeTab === key;
+            if (isFull) {
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setActiveTab(key)}
+                  className={`flex flex-col items-start justify-center gap-0.5 min-h-[52px] px-3 py-2 rounded-lg border text-left transition-colors cursor-pointer touch-manipulation ${
+                    active
+                      ? 'border-[var(--primary)] bg-[var(--primary-soft)] text-[var(--primary)]'
+                      : 'border-[var(--border)] bg-[var(--input-bg)] text-[var(--text-secondary)] hover:text-[var(--text-main)]'
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-bold">
+                    <Icon size={13} />
+                    <span>{label}</span>
+                  </span>
+                  <span className="w-full text-[10px] font-mono-tabular text-[var(--text-muted)] truncate">
+                    {tabSubtitles[key]}
+                  </span>
+                </button>
+              );
+            }
             return (
               <button
                 key={key}
@@ -281,7 +358,7 @@ export function CommandBottomSheet({
                 role="tab"
                 aria-selected={active}
                 onClick={() => setActiveTab(key)}
-                className={`inline-flex items-center justify-center gap-1.5 min-h-[42px] px-2 rounded text-[11px] font-semibold border transition-colors cursor-pointer touch-manipulation ${
+                className={`inline-flex items-center justify-center gap-1 min-h-[44px] px-1.5 rounded text-[11px] font-semibold border transition-colors cursor-pointer touch-manipulation ${
                   active
                     ? 'border-[var(--primary)] bg-[var(--primary-soft)] text-[var(--primary)]'
                     : 'border-transparent text-[var(--text-secondary)] hover:text-[var(--text-main)]'
@@ -295,7 +372,7 @@ export function CommandBottomSheet({
         </div>
 
         {/* Tab content */}
-        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-3 space-y-3">
+        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-3 flex flex-col gap-3">
           {activeTab === 'symbol' && (
             <>
               <div className="space-y-2">
@@ -305,7 +382,7 @@ export function CommandBottomSheet({
                 <select
                   value={snapshot.currentSymbol}
                   onChange={(e) => onChangeSymbol(e.target.value)}
-                  className="term-input w-full cursor-pointer"
+                  className="term-input w-full min-h-[44px] cursor-pointer"
                   aria-label="Sembol seçimi"
                 >
                   {symbolList.map((s) => (
@@ -321,23 +398,23 @@ export function CommandBottomSheet({
                     value={customSymbolInput}
                     onChange={(e) => onCustomSymbolInputChange(e.target.value)}
                     placeholder="Özel coin (ör. XRP)"
-                    className="term-input flex-1 min-w-0"
+                    className="term-input flex-1 min-w-0 min-h-[44px]"
                   />
-                  <button type="submit" className="term-btn px-4 text-[11px]">
+                  <button type="submit" className="term-btn min-h-[44px] px-4 text-[11px]">
                     Git
                   </button>
                 </form>
 
-                {/* Quick tap chips */}
-                <div className="flex flex-wrap gap-1.5 pt-1">
-                  {symbolList.slice(0, 8).map((s) => {
+                {/* Quick tap coins: balanced 3x3 grid */}
+                <div className="grid grid-cols-3 gap-1.5 pt-1">
+                  {symbolList.slice(0, 9).map((s) => {
                     const selected = s === snapshot.currentSymbol;
                     return (
                       <button
                         key={s}
                         type="button"
                         onClick={() => onChangeSymbol(s)}
-                        className={`px-3 min-h-[38px] text-[11px] font-mono-tabular font-semibold rounded border cursor-pointer touch-manipulation transition-colors ${
+                        className={`w-full px-2 min-h-[44px] text-[11px] font-mono-tabular font-semibold rounded border cursor-pointer touch-manipulation transition-colors ${
                           selected
                             ? 'border-[var(--primary)] bg-[var(--primary-soft)] text-[var(--primary)]'
                             : 'border-[var(--border)] bg-[var(--input-bg)] text-[var(--text-secondary)]'
@@ -356,7 +433,7 @@ export function CommandBottomSheet({
                   type="button"
                   disabled={snapshot.isRunning}
                   onClick={onStart}
-                  className="term-btn term-btn-lg term-btn-success w-full text-[11px]"
+                  className="term-btn term-btn-lg term-btn-success w-full min-h-[44px] text-[11px]"
                 >
                   <Play size={13} />
                   SİSTEMİ BAŞLAT
@@ -365,7 +442,7 @@ export function CommandBottomSheet({
                   type="button"
                   disabled={!snapshot.isRunning}
                   onClick={onStop}
-                  className="term-btn term-btn-lg term-btn-danger w-full text-[11px]"
+                  className="term-btn term-btn-lg term-btn-danger w-full min-h-[44px] text-[11px]"
                 >
                   <Square size={12} />
                   DURDUR
@@ -376,7 +453,7 @@ export function CommandBottomSheet({
                 <button
                   type="button"
                   onClick={onToggleTheme}
-                  className="term-btn w-full text-[10px]"
+                  className="term-btn w-full min-h-[44px] text-[10px]"
                 >
                   {effectiveTheme === 'dark' ? <Sun size={13} /> : <Moon size={13} />}
                   {effectiveTheme === 'war' ? 'Çık' : effectiveTheme === 'dark' ? 'Açık' : 'Koyu'}
@@ -384,7 +461,7 @@ export function CommandBottomSheet({
                 <button
                   type="button"
                   onClick={onToggleSound}
-                  className="term-btn w-full text-[10px]"
+                  className="term-btn w-full min-h-[44px] text-[10px]"
                   aria-label={snapshot.settings.soundEnabled ? 'Sesi kapat' : 'Sesi aç'}
                 >
                   {snapshot.settings.soundEnabled ? <Volume2 size={13} /> : <VolumeX size={13} />}
@@ -393,7 +470,7 @@ export function CommandBottomSheet({
                 <button
                   type="button"
                   onClick={onClearChartMarkers}
-                  className="term-btn w-full text-[10px]"
+                  className="term-btn w-full min-h-[44px] text-[10px]"
                 >
                   <Trash2 size={13} />
                   Sil
@@ -432,15 +509,22 @@ export function CommandBottomSheet({
               <div className="grid grid-cols-2 gap-2 pt-2 border-t border-[var(--border)] font-mono-tabular">
                 <div className="px-2.5 py-2 rounded border border-[var(--border)] bg-[var(--input-bg)]">
                   <div className="text-[9px] text-[var(--text-muted)] uppercase">Bağlantı</div>
-                  <div className="flex items-center gap-1.5 mt-0.5 text-[11px] font-bold">
+                  <div className="flex items-start gap-1.5 mt-0.5 text-[11px] font-bold">
                     <span
-                      className={`w-2 h-2 rounded-full ${
+                      className={`w-2 h-2 mt-1 rounded-full shrink-0 ${
                         snapshot.connectionStatus === 'online' ? 'anim-live-dot' : ''
                       }`}
                       style={{ backgroundColor: connectionColor }}
                     />
-                    <span className="truncate">{snapshot.connectionMessage}</span>
+                    <span className="min-w-0 whitespace-normal break-words leading-tight">
+                      {snapshot.connectionMessage}
+                    </span>
                   </div>
+                  {snapshot.connectionErrorReason && (
+                    <p className="mt-1 text-[10px] text-[var(--negative)] whitespace-normal break-words leading-snug">
+                      {snapshot.connectionErrorReason}
+                    </p>
+                  )}
                 </div>
                 <div className="px-2.5 py-2 rounded border border-[var(--border)] bg-[var(--input-bg)]">
                   <div className="text-[9px] text-[var(--text-muted)] uppercase">Kaynak / Mum</div>
@@ -454,18 +538,8 @@ export function CommandBottomSheet({
 
           {activeTab === 'market' && (
             <div className="space-y-3 font-mono-tabular">
-              {/* 2-column mobile metric grid */}
+              {/* 2-column mobile metric grid (unique quant & microstructure metrics) */}
               <div className="grid grid-cols-2 gap-2">
-                <SheetMetric
-                  label="FİYAT"
-                  value={marketData.price > 0 ? formatPrice(marketData.price) : '-'}
-                  color={tickColor}
-                />
-                <SheetMetric
-                  label="24s DEĞİŞİM"
-                  value={marketData.price > 0 ? formatPercent(marketData.change24h) : '-'}
-                  color={marketData.change24h >= 0 ? 'var(--positive)' : 'var(--negative)'}
-                />
                 <SheetMetric
                   label="24s HACİM"
                   value={marketData.volume24h > 0 ? `$${formatCompactNumber(marketData.volume24h)}` : '-'}
@@ -475,20 +549,7 @@ export function CommandBottomSheet({
                   value={indicators.atrLast !== null ? formatPrice(indicators.atrLast) : '-'}
                 />
                 <SheetMetric
-                  label="RSI (Wilder)"
-                  value={indicators.rsiLast !== null ? indicators.rsiLast.toFixed(1) : '-'}
-                  color={
-                    indicators.rsiLast !== null
-                      ? indicators.rsiLast >= 70
-                        ? 'var(--negative)'
-                        : indicators.rsiLast <= 30
-                          ? 'var(--positive)'
-                          : 'var(--text-main)'
-                      : undefined
-                  }
-                />
-                <SheetMetric
-                  label="VWAP Z-Skor"
+                  label="VWAP Z-SKOR"
                   value={
                     indicators.vwapZScore !== null
                       ? `${indicators.vwapZScore >= 0 ? '+' : ''}${indicators.vwapZScore.toFixed(2)}σ`
@@ -501,26 +562,68 @@ export function CommandBottomSheet({
                   }
                 />
                 <SheetMetric
-                  label="ADX / Trend"
+                  label="FUNDING RATE"
                   value={
-                    indicators.adx.adxLast !== null
-                      ? `${indicators.adx.adxLast.toFixed(1)} ${
-                          indicators.superTrendLast?.direction === 1 ? '▲' : '▼'
-                        }`
+                    marketData.fundingRate !== undefined
+                      ? `${marketData.fundingRate >= 0 ? '+' : ''}${marketData.fundingRate.toFixed(4)}%`
                       : '-'
                   }
                   color={
-                    indicators.superTrendLast?.direction === 1
-                      ? 'var(--positive)'
-                      : indicators.superTrendLast?.direction === -1
-                        ? 'var(--negative)'
-                        : undefined
+                    marketData.fundingRate !== undefined
+                      ? marketData.fundingRate >= 0
+                        ? 'var(--positive)'
+                        : 'var(--negative)'
+                      : undefined
                   }
                 />
                 <SheetMetric
-                  label="CVD / Delta 5s"
-                  value={`${orderFlow.delta5s >= 0 ? '+' : ''}${formatCompactNumber(orderFlow.delta5s)}`}
-                  color={orderFlow.delta5s >= 0 ? 'var(--positive)' : 'var(--negative)'}
+                  label="BASIS %"
+                  value={
+                    marketData.basisPct !== undefined
+                      ? `${marketData.basisPct >= 0 ? '+' : ''}${marketData.basisPct.toFixed(3)}%`
+                      : '-'
+                  }
+                  color={
+                    marketData.basisPct !== undefined
+                      ? marketData.basisPct >= 0
+                        ? 'var(--positive)'
+                        : 'var(--negative)'
+                      : undefined
+                  }
+                />
+                <SheetMetric
+                  label="SPREAD"
+                  value={microstructure ? `${microstructure.spreadBps.toFixed(2)} bps` : '-'}
+                />
+                <SheetMetric
+                  label="EMİR DENGESİ (IMB)"
+                  value={
+                    microstructure
+                      ? `${microstructure.weightedImbalance >= 0 ? '+' : ''}${(microstructure.weightedImbalance * 100).toFixed(1)}%`
+                      : '-'
+                  }
+                  color={
+                    microstructure
+                      ? microstructure.weightedImbalance >= 0
+                        ? 'var(--positive)'
+                        : 'var(--negative)'
+                      : undefined
+                  }
+                />
+                <SheetMetric
+                  label="OFI / DUVARLAR"
+                  value={
+                    microstructure
+                      ? `${microstructure.ofiNormalized >= 0 ? '+' : ''}${microstructure.ofiNormalized.toFixed(2)} · ${microstructure.walls.length}`
+                      : '-'
+                  }
+                  color={
+                    microstructure
+                      ? microstructure.ofiNormalized >= 0
+                        ? 'var(--positive)'
+                        : 'var(--negative)'
+                      : undefined
+                  }
                 />
               </div>
 
@@ -687,6 +790,141 @@ export function CommandBottomSheet({
               </div>
             </div>
           )}
+
+          {/* Full-panel summary card filling dead space with latest signal & live status */}
+          {isFull && (
+            <div className="mt-auto pt-3 border-t border-[var(--border)] grid grid-cols-1 min-[420px]:grid-cols-2 gap-2 font-mono-tabular">
+              <div className="px-3 py-2.5 rounded-lg border border-[var(--border)] bg-[var(--input-bg)] space-y-1.5 min-w-0">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[9px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+                    Son Sinyal
+                  </span>
+                  {latestSignal ? (
+                    <span className="text-[9px] text-[var(--text-muted)] shrink-0">
+                      {formatShortTime(latestSignal.timestamp)}
+                    </span>
+                  ) : latestPending ? (
+                    <span className="text-[9px] text-[var(--neutral)] shrink-0">
+                      {formatShortTime(latestPending.createdAt)}
+                    </span>
+                  ) : null}
+                </div>
+
+                {latestSignal ? (() => {
+                  const st = signalStatusLabel(latestSignal.status);
+                  return (
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
+                        <span
+                          style={{
+                            color:
+                              latestSignal.direction === 'buy'
+                                ? 'var(--positive)'
+                                : 'var(--negative)',
+                          }}
+                        >
+                          {latestSignal.direction === 'buy' ? 'ALIM' : 'SATIM'}
+                        </span>
+                        <span className="text-[var(--text-main)]">{latestSignal.symbol}</span>
+                        <span className="text-[10px] text-[var(--text-secondary)]">
+                          @{formatPrice(latestSignal.price)}
+                        </span>
+                        <span
+                          className="ml-auto text-[10px] px-1.5 py-0.5 rounded border border-[var(--border)]"
+                          style={{ color: st.color }}
+                        >
+                          {st.text}
+                          {latestSignal.realizedR !== undefined
+                            ? ` ${latestSignal.realizedR >= 0 ? '+' : ''}${latestSignal.realizedR.toFixed(2)}R`
+                            : ''}
+                        </span>
+                      </div>
+                      <p className="text-[10px] text-[var(--text-secondary)] whitespace-normal break-words leading-snug">
+                        {latestSignal.reason}
+                      </p>
+                    </div>
+                  );
+                })() : latestPending ? (
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
+                      <span
+                        style={{
+                          color:
+                            latestPending.direction === 'buy'
+                              ? 'var(--positive)'
+                              : 'var(--negative)',
+                        }}
+                      >
+                        {latestPending.direction === 'buy' ? 'ALIM' : 'SATIM'}
+                      </span>
+                      <span className="text-[var(--text-main)]">{latestPending.symbol}</span>
+                      <span className="ml-auto text-[9px] text-[var(--neutral)]">
+                        TEYİT BEKLİYOR
+                      </span>
+                    </div>
+                    <p className="text-[10px] text-[var(--text-secondary)] whitespace-normal break-words leading-snug">
+                      Skor {latestPending.score} · {latestPending.reason}
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-0.5">
+                    <div className="text-[11px] font-semibold text-[var(--text-secondary)]">
+                      Henüz kayıtlı sinyal yok
+                    </div>
+                    <div className="text-[10px] text-[var(--text-muted)]">
+                      Alım {confluence.buyScore}/{confluence.buyThreshold} · Satım{' '}
+                      {confluence.sellScore}/{confluence.sellThreshold}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="px-3 py-2.5 rounded-lg border border-[var(--border)] bg-[var(--input-bg)] space-y-1.5 min-w-0">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[9px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+                    Son Durum
+                  </span>
+                  {snapshot.lastUpdateTs > 0 && (
+                    <span className="text-[9px] text-[var(--text-muted)] shrink-0">
+                      {formatShortTime(snapshot.lastUpdateTs, true)}
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex items-start gap-1.5 text-[11px] font-bold">
+                  <span
+                    className={`w-2 h-2 mt-1 rounded-full shrink-0 ${
+                      snapshot.connectionStatus === 'online' ? 'anim-live-dot' : ''
+                    }`}
+                    style={{ backgroundColor: connectionColor }}
+                  />
+                  <span className="min-w-0 whitespace-normal break-words leading-tight">
+                    {snapshot.connectionMessage}
+                  </span>
+                </div>
+
+                {snapshot.connectionErrorReason ? (
+                  <p className="text-[10px] text-[var(--negative)] whitespace-normal break-words leading-snug">
+                    {snapshot.connectionErrorReason}
+                  </p>
+                ) : latestSpoof ? (
+                  <p className="text-[10px] text-[var(--text-secondary)] whitespace-normal break-words leading-snug">
+                    Spoof: {latestSpoof.side === 'bid' ? 'Alış' : 'Satış'} -$
+                    {formatCompactNumber(latestSpoof.pulledNotionalUsd)}
+                  </p>
+                ) : latestAnomaly ? (
+                  <p className="text-[10px] text-[var(--text-secondary)] whitespace-normal break-words leading-snug">
+                    {latestAnomaly.title} · Risk {anomalyReport.riskScore}/100
+                  </p>
+                ) : (
+                  <p className="text-[10px] text-[var(--text-secondary)] whitespace-normal break-words leading-snug">
+                    {snapshot.feedSource} · {snapshot.candleCount} mum · Risk{' '}
+                    {anomalyReport.riskScore}/100
+                  </p>
+                )}
+              </div>
+            </div>
+          )}
         </div>
       </section>
     </div>
@@ -705,12 +943,16 @@ function SheetMetric({
   return (
     <div className="min-w-0 px-2.5 py-2 rounded border border-[var(--border)] bg-[var(--input-bg)]">
       <div className="text-[9px] text-[var(--text-muted)] tracking-wider truncate">{label}</div>
-      <div
-        className="text-[13px] font-bold truncate mt-0.5"
-        style={{ color: color ?? 'var(--text-main)' }}
-      >
-        {value}
-      </div>
+      {value === '-' ? (
+        <div className="skeleton-shimmer h-[14px] w-[60%] rounded-[2px] mt-1" aria-hidden="true" />
+      ) : (
+        <div
+          className="text-[13px] font-bold truncate mt-0.5"
+          style={{ color: color ?? 'var(--text-main)' }}
+        >
+          {value}
+        </div>
+      )}
     </div>
   );
 }

@@ -151,6 +151,7 @@ export class TradingEngine {
   private feedSource: FeedSource = 'FUTURES';
   private connectionStatus: ConnectionStatus = 'offline';
   private connectionMessage = 'BAĞLANTI YOK';
+  private connectionErrorReason: string | null = null;
   private currentSymbol = 'BTCUSDT';
   private currentTimeframe: Timeframe = '15m';
 
@@ -346,6 +347,7 @@ export class TradingEngine {
       feedSource: this.feedSource,
       connectionStatus: this.connectionStatus,
       connectionMessage: this.connectionMessage,
+      connectionErrorReason: this.connectionErrorReason,
       currentSymbol: this.currentSymbol,
       currentTimeframe: this.currentTimeframe,
       marketData: { ...this.marketData },
@@ -394,6 +396,7 @@ export class TradingEngine {
     this.isRunning = true;
     this.connectionStatus = 'connecting';
     this.connectionMessage = 'BAĞLANIYOR...';
+    this.connectionErrorReason = null;
     this.emitNow();
 
     this.notify('Sistem başlatıldı', 'success', `${this.currentSymbol} ${this.currentTimeframe} canlı veri çekiliyor`);
@@ -474,7 +477,8 @@ export class TradingEngine {
       this.connectionStatus = 'offline';
       this.connectionMessage = 'BAĞLANTI HATASI';
       const msg = err instanceof Error ? err.message : 'Bilinmeyen hata';
-      this.notify('Canlı veri alınamadı', 'danger', msg);
+      this.connectionErrorReason = msg;
+      this.notify('BAĞLANTI HATASI', 'danger', msg);
       this.emitNow();
     }
   }
@@ -504,6 +508,7 @@ export class TradingEngine {
     }
     this.connectionStatus = 'offline';
     this.connectionMessage = 'BAĞLANTI KESİLDİ';
+    this.connectionErrorReason = null;
     if (this.combatModeActive) {
       this.combatModeActive = false;
     }
@@ -595,6 +600,7 @@ export class TradingEngine {
       this.reconnectAttempts = 0;
       this.connectionStatus = 'online';
       this.connectionMessage = `BAĞLI (${this.currentSymbol} · ${this.feedSource})`;
+      this.connectionErrorReason = null;
       void this.syncDepthSnapshot();
       this.emitNow();
     };
@@ -631,6 +637,7 @@ export class TradingEngine {
       const delayMs = Math.min(30_000, 2500 * Math.pow(1.6, this.reconnectAttempts - 1));
       this.connectionStatus = 'reconnecting';
       this.connectionMessage = `YENİDEN BAĞLANIYOR (${Math.round(delayMs / 1000)}s)`;
+      this.connectionErrorReason = 'WebSocket bağlantısı kapandı, otomatik yeniden deneniyor.';
       this.emitNow();
 
       this.reconnectTimer = setTimeout(() => {

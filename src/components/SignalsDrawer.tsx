@@ -92,9 +92,12 @@ export function SignalsDrawer({
   const filtered = signals.filter((s) => (filter === 'all' ? true : s.status === filter));
 
   return (
-    <div className="fixed inset-0 z-[2200] flex justify-end" onClick={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="absolute inset-0 bg-black/45" onClick={onClose} />
-      <aside className="relative flex flex-col w-full max-w-[390px] h-full border-l border-[var(--border-strong)] bg-[var(--panel-bg)] shadow-2xl pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pr-[env(safe-area-inset-right)]">
+    <div className="fixed inset-0 z-[2200] flex justify-end max-md:items-end" onClick={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="absolute inset-0 bg-black/55 backdrop-blur-[2px]" onClick={onClose} />
+      <aside className="sheet-spring relative flex flex-col w-full max-w-[390px] max-md:max-w-none h-full max-md:h-[92dvh] border-l max-md:border-l-0 max-md:border-t border-[var(--border-strong)] max-md:rounded-t-3xl bg-[var(--panel-bg)] shadow-2xl md:pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pr-[env(safe-area-inset-right)] overflow-hidden">
+        <div className="md:hidden flex justify-center pt-2 pb-0.5 shrink-0">
+          <span className="w-10 h-1 rounded-full bg-[var(--border-strong)]" aria-hidden="true" />
+        </div>
         <div className="flex items-center justify-between px-4 py-3 border-b border-[var(--border)] shrink-0">
           <div>
             <h2 className="font-display text-[16px] font-bold tracking-wide text-[var(--primary)]">
@@ -129,7 +132,7 @@ export function SignalsDrawer({
         </div>
 
         {/* Filter Tabs */}
-        <div className="flex items-center gap-1 px-4 py-2 border-b border-[var(--border)] bg-[var(--panel-elevated)] shrink-0">
+        <div className="flex items-center gap-1.5 px-4 py-2 border-b border-[var(--border)] bg-[var(--panel-elevated)] overflow-x-auto no-scrollbar shrink-0">
           {([
             ['all', `Tümü (${signals.length})`],
             ['active', `Aktif (${stats.active})`],
@@ -233,11 +236,14 @@ export function SignalsDrawer({
                   key={s.id}
                   onClick={() => onFocusSignal(s.id)}
                   title="Grafikte TP/SL çizgilerini göster"
-                  className={`rounded border p-2.5 space-y-2 cursor-pointer transition-colors ${
+                  className={`rounded-xl border border-l-[3px] p-3 space-y-2 cursor-pointer transition-colors ${
                     isFocused
                       ? 'border-[var(--primary)] bg-[var(--primary-soft)]'
                       : 'border-[var(--border)] bg-[var(--panel-elevated)] hover:border-[var(--border-strong)]'
                   }`}
+                  style={{
+                    borderLeftColor: s.direction === 'buy' ? 'var(--positive)' : 'var(--negative)',
+                  }}
                 >
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2 min-w-0">
